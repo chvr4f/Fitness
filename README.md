@@ -23,8 +23,8 @@ never flag a rep.
 | Phase | Content | State |
 |---|---|---|
 | 1 | Live webcam demo: pretrained pose model + rule-based checks, rep counting, score, CSV log | **done** |
-| 2 | Data tooling: frame extraction, label conversion, rep sequences | next |
-| 3 | Pose fine-tuning + before/after evaluation | |
+| 2 | Data tooling: frame extraction, label conversion, rep sequences | **done** |
+| 3 | Pose fine-tuning + before/after evaluation | next |
 | 4 | Form classifier (GRU / 1D-CNN) vs rule baseline | |
 | 5 | FastAPI + MySQL + React integration | |
 | 6 | ONNX/OpenVINO export, Gradio fallback, backup recording mode | |
@@ -128,22 +128,81 @@ The live demo is additionally capped by the webcam frame rate (usually 30 FPS).
 **All thresholds are in [`configs/formguard.yaml`](configs/formguard.yaml)**, with comments. The
 loader rejects missing keys, unknown keys (typos) and inconsistent values.
 
+## Datasets
+
+Only public datasets are used. Download each one yourself into `data/raw/<folder>/` (the whole
+`data/` folder is gitignored), then run the checks and converters below.
+
+| Dataset | Used for | Download | Put it in `data/raw/…` |
+|---|---|---|---|
+| Zenodo 18859797 "Non-standard Squat Posture Detection" (CC BY 4.0) | form classifier: `correct`, `insufficient_depth`, `excessive_forward_lean` | [zenodo.org/records/18859797](https://zenodo.org/records/18859797): `02_Err_GoodMorning.zip` alone contains all three classes | `zenodo_squat_skeleton/` (zips can stay zipped) |
+| Mendeley 10.17632/kgbb3yn47p.3 "Multi-View Raw Video Dataset of Seven Fitness Exercises" (CC BY 4.0) | form classifier: `correct` vs `incorrect` (good/bad per video) | [data.mendeley.com/datasets/kgbb3yn47p/3](https://data.mendeley.com/datasets/kgbb3yn47p/3): download **one** of the three zips (3.1 GB each, same videos) in a browser | `mendeley_fitness_videos/` (extracted) |
+| Zenodo 17558630 "Squat Dataset" (Binus, CC BY 4.0) | single-frame classifier: `correct`, `excessive_forward_lean` (Bad Back), `heel_lift` (Bad Heel) | [zenodo.org/records/17558630](https://zenodo.org/records/17558630): `Dataset.zip` (824 MB) | `binus_squat/` (extracted) |
+| Penn Action | pose fine-tuning (squat videos) | [Penn Action project page](http://dreamdragon.github.io/PennAction/): `Penn_Action.tar.gz` | `penn_action/` (extracted: `Penn_Action/frames`, `Penn_Action/labels`) |
+| Roboflow Universe `godviewai/workout_pose-46fqd` | pose fine-tuning + gym test frames | [universe.roboflow.com/godviewai/workout_pose-46fqd](https://universe.roboflow.com/godviewai/workout_pose-46fqd): free account, export as **"YOLOv8 Pose"** | `roboflow_workout_pose/` (extracted: `data.yaml`, `train/`, `valid/`, `test/`) |
+
+```bash
+uv run python scripts/check_raw_data.py        # fast: what was found, labels, parsing problems
+uv run python scripts/prepare_sequences.py     # rep samples + subject-wise splits -> data/sequences/
+uv run python scripts/prepare_pose_data.py     # YOLO-pose fine-tuning set -> data/pose/gym_pose/
+uv run python scripts/extract_frames.py data/raw/mendeley_fitness_videos --keyword squat --out data/frames
+```
+
+`prepare_sequences.py` runs the pose model over the Mendeley videos once (add `--device mps`
+on Apple silicon) and caches the keypoints in `data/keypoints/`; reruns are fast. Use
+`--dataset <name>` to convert one dataset and `--limit N` for a quick trial.
+
+### Common sample format
+
+Every rep from every dataset becomes the same thing (`src/formguard/data/samples.py`):
+COCO-17 keypoints `(64, 17, 2)` resampled to 64 frames, in image-height units (so angles are
+undistorted), with visibility, label, view, subject id, source file and rep index. Single-image
+datasets (Binus) use 1 frame. One `.npz` per dataset in `data/sequences/`, plus `splits.csv`
+and `report.txt`.
+
+### Splits
+
+`splits.csv` gives every sample a train/val/test split **and** a cross-validation fold. All
+samples of one person are always in the same split and fold, so test scores measure
+generalisation to new people. Rare labels are spread over test and val first; a label recorded
+from a single person stays in train (and `report.txt` warns that it cannot be tested on unseen
+people). Binus has no subject ids, so its own train/test split is kept.
+
+### What the data looks like (checked on the real Zenodo files)
+
+| Label | Clips | Subjects | Median lowest `hip_rel` | Median max trunk lean |
+|---|---|---|---|---|
+| correct (standard) | 193 | 17 | -0.24 | 28° |
+| insufficient_depth (shallow) | 23 | 4 | 0.10 | 29° |
+| excessive_forward_lean (good-morning) | 10 | **1** (p01) | 0.46 | 50° |
+
+- The record says 22 subjects, but the files contain 17; all good-morning clips are from p01.
+- Each clip is exactly one rep. Camera angles vary (mostly diagonal), per the paper.
+- Coordinates are normalised by width and height, and the video size is not published.
+  `zenodo_skeleton.aspect_ratio` (default 16:9) only affects angles, not `hip_rel`.
+- "Shallow" reps bottom out right at the depth rule's threshold, so the rule baseline will
+  miss many of them. Phase 4 measures this.
+
 ## Development
 
 ```bash
 uv run pytest              # unit + pipeline tests on synthetic squats (no camera needed)
 uv run ruff check .        # lint
 uv run ruff format .       # format
-uv run mypy src demo       # type check
+uv run mypy src demo scripts   # type check
 ```
 
 The tests use a synthetic stick-figure squat generator (`tests/synth.py`) with a known rep
 count, depth, lean, valgus and heel lift, and run the whole pipeline after the pose model.
+Dataset converters are tested on small fake copies of each dataset's real file layout
+(`tests/datafakes.py`).
 
 ## Project layout
 
 ```
-configs/formguard.yaml     all thresholds
+configs/formguard.yaml     all live-pipeline thresholds
+configs/datasets.yaml      dataset paths, label maps, split settings
+configs/gym_pose.yaml      Ultralytics dataset config for pose fine-tuning
 src/formguard/
   config.py                typed, strict YAML config loading
   keypoints.py             COCO-17 indices, skeleton, flip indices
@@ -156,11 +215,25 @@ src/formguard/
   pipeline.py              the per-frame pipeline used by every front end
   overlay.py               OpenCV drawing
   video.py                 threaded webcam reader, video file reader
+  data/
+    samples.py             common rep-sample format, resampling to 64 frames
+    keypoint_maps.py       MediaPipe-33 / Penn-13 -> COCO-17
+    segment.py             offline rep cutting (same state machine as live)
+    video_keypoints.py     pose over a whole video, cached
+    splits.py              subject-wise splits + CV folds
+    yolo_pose.py           YOLO-pose label read/write
+    frames.py              frame sampling from videos
+    sources/               one converter per dataset
+scripts/
+  check_raw_data.py        what is in data/raw, parsing problems
+  prepare_sequences.py     form datasets -> data/sequences/*.npz + splits.csv
+  prepare_pose_data.py     Roboflow + Penn Action -> data/pose/gym_pose (YOLO pose)
+  extract_frames.py        sample frames from videos for labelling
 demo/live_demo.py          OpenCV live demo
-tests/                     pytest suite + synthetic squat generator
+tests/                     pytest suite, synthetic squat generator, fake datasets
 models/                    downloaded weights (gitignored)
+data/                      raw datasets and derived data (gitignored)
 reports/sessions/          rep CSV logs (gitignored)
 ```
 
-Later phases add `scripts/` (data + training + evaluation), `data/` (gitignored datasets),
-`api/`, `web/` and `demo/gradio_app.py`.
+Later phases add training/evaluation scripts, `api/`, `web/` and `demo/gradio_app.py`.

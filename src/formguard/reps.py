@@ -164,6 +164,14 @@ class RepCounter:
     def calibration_fraction(self) -> float:
         return len(self._calib) / self._calib_cfg.frames
 
+    def calibrate(self, reference: StandingReference) -> None:
+        """Set the standing pose directly (offline use, where it is estimated from a whole video).
+
+        The next rep starts only after a clean standing frame, as after a tracking loss.
+        """
+        self.standing = reference
+        self._abort()
+
     def progress(self, hip_rel: float) -> float:
         if self.standing is None or not math.isfinite(hip_rel):
             return NAN

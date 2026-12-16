@@ -1,0 +1,61 @@
+# Dataset preparation settings (Phase 2).
+# Raw downloads go in data/raw/<dir>/ (gitignored); see README "Datasets".
+# All paths are relative to the repository root.
+
+paths:
+  raw: data/raw
+  keypoints: data/keypoints             # cached per-video pose results (slow step, done once)
+  sequences: data/sequences             # per-rep samples in the common format + splits.csv
+  pose: data/pose/gym_pose              # merged YOLO-pose training set (Roboflow + Penn Action)
+
+sequences:
+  frames: 64                            # every rep is resampled to this many frames
+  min_source_frames: 8                  # reps shorter than this (before resampling) are dropped
+
+splits:
+  seed: 42
+  val_fraction: 0.15                    # share of samples (whole subjects) for validation
+  test_fraction: 0.15                   # share of samples (whole subjects) for testing
+  folds: 5                              # subject-grouped cross-validation folds
+
+# Zenodo 18859797: MediaPipe-33 skeleton CSVs, one rep per clip, subjects p01..p18.
+zenodo_skeleton:
+  dir: zenodo_squat_skeleton
+  fps: 30.0                             # not published; only affects velocities
+  aspect_ratio: 1.7778                  # video width / height. NOT published (phone video, no fixed
+                                        # angle). Only affects angles, not hip_rel or width ratios.
+  min_visibility: 0.5                   # MediaPipe landmarks below this count as missing
+  labels:                               # file-name class token -> FormGuard label
+    standard: correct
+    shallow: insufficient_depth
+    gm: excessive_forward_lean
+
+# Mendeley 10.17632/kgbb3yn47p.3: gym MP4s, good/bad per video, front/side/diagonal, 26 subjects.
+mendeley:
+  dir: mendeley_fitness_videos
+  exercise_keyword: squat               # only videos whose path contains this word
+  video_extensions: [.mp4, .mov, .avi, .mkv]
+  labels:                               # form quality -> label ("incorrect" = bad, error type unknown)
+    good: correct
+    bad: incorrect
+
+# Zenodo 17558630 (Binus): side-view JPGs in train/ and test/ class folders, no subject ids.
+binus:
+  dir: binus_squat
+  labels:                               # class folder (lower case) -> label
+    good: correct
+    bad back: excessive_forward_lean    # "spinal misalignment": closest FormGuard label
+    bad heel: heel_lift
+
+# Penn Action: 13-joint annotations; only the squat videos are used (pose fine-tuning).
+penn_action:
+  dir: penn_action
+  action: squat
+  frame_stride: 3                       # keep every 3rd frame (neighbouring frames are near-duplicates)
+  val_fraction: 0.15                    # validation videos carved from Penn's own training videos
+
+# Roboflow Universe workout_pose-46fqd, exported as "YOLOv8 Pose" (pose fine-tuning).
+roboflow:
+  dir: roboflow_workout_pose
+  keypoint_map: []                      # [] = export already uses COCO-17 order. Otherwise 17 source
+                                        # keypoint indices in COCO order (-1 = not annotated).

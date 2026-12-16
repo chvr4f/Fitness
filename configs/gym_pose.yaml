@@ -1,0 +1,19 @@
+# Ultralytics dataset config for pose fine-tuning (Phase 3).
+# The images/labels are built by:  uv run python scripts/prepare_pose_data.py
+# `path` is relative to the repo root; the fine-tuning script resolves it to an absolute path
+# (Ultralytics would otherwise look for relative paths in its own datasets folder).
+
+path: data/pose/gym_pose
+train: images/train
+val: images/val
+test: images/test
+
+# 17 COCO keypoints with (x, y, visibility).
+kpt_shape: [17, 3]
+# Index of the mirrored keypoint, used by horizontal-flip augmentation. Must match the COCO
+# order: 0 nose, 1/2 eyes, 3/4 ears, 5/6 shoulders, 7/8 elbows, 9/10 wrists, 11/12 hips,
+# 13/14 knees, 15/16 ankles (left/right pairs swap).
+flip_idx: [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
+
+names:
+  0: person

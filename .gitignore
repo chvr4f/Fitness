@@ -7,13 +7,13 @@ __pycache__/
 .ruff_cache/
 
 # Data, weights and run outputs (never commit raw video or datasets)
-data/
-models/
-runs/
+/data/
+/models/
+/runs/
 *.pt
 *.onnx
 *_openvino_model/
-reports/sessions/
+/reports/sessions/
 
 # OS / editors
 .DS_Store

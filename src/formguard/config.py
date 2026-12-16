@@ -273,6 +273,13 @@ def build_config(cls: type[T], data: Any, where: str = "") -> T:
 def _convert(value: Any, tp: Any, where: str) -> Any:
     if isinstance(tp, type) and is_dataclass(tp):
         return build_config(tp, value, where)
+    if typing.get_origin(tp) is dict:
+        _require(isinstance(value, Mapping), f"{where}: expected a mapping")
+        key_type, value_type = typing.get_args(tp)
+        return {
+            _convert(k, key_type, f"{where} key"): _convert(v, value_type, f"{where}.{k}")
+            for k, v in value.items()
+        }
     if typing.get_origin(tp) is tuple:
         _require(isinstance(value, list | tuple), f"{where}: expected a list")
         item_type = typing.get_args(tp)[0]
