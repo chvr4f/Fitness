@@ -1,0 +1,295 @@
+"""Typed configuration loaded from YAML (``configs/formguard.yaml``).
+
+The YAML file is the single source of truth for every threshold: the dataclasses here only
+define structure and validation. Loading is strict: missing keys, unknown keys and values of
+the wrong type raise :class:`ConfigError`, so a typo in the config never fails silently.
+"""
+
+from __future__ import annotations
+
+import typing
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, is_dataclass
+from pathlib import Path
+from typing import Any, TypeVar
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "formguard.yaml"
+
+VIEW_NAMES = ("side", "front")
+VIEW_MODES = ("auto", *VIEW_NAMES)
+
+T = TypeVar("T")
+
+
+class ConfigError(ValueError):
+    """Raised when the configuration is missing keys, has unknown keys or invalid values."""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ConfigError(message)
+
+
+def _check_fraction(value: float, name: str) -> None:
+    _require(0.0 <= value <= 1.0, f"{name} must be in [0, 1], got {value}")
+
+
+def _check_positive(value: float, name: str) -> None:
+    _require(value > 0, f"{name} must be > 0, got {value}")
+
+
+def _check_views(views: tuple[str, ...], name: str) -> None:
+    _require(len(views) > 0, f"{name} must list at least one view")
+    bad = [v for v in views if v not in VIEW_NAMES]
+    _require(not bad, f"{name}: unknown view(s) {bad}, expected {VIEW_NAMES}")
+
+
+@dataclass(frozen=True)
+class PoseConfig:
+    model: str
+    fallback_model: str
+    imgsz: int
+    device: str
+    det_conf: float
+    max_det: int
+    kpt_conf: float
+    keep_target_iou: float
+    max_lost_frames: int
+
+    def __post_init__(self) -> None:
+        _require(self.imgsz > 0 and self.imgsz % 32 == 0, "pose.imgsz must be a multiple of 32")
+        _check_fraction(self.det_conf, "pose.det_conf")
+        _check_fraction(self.kpt_conf, "pose.kpt_conf")
+        _check_fraction(self.keep_target_iou, "pose.keep_target_iou")
+        _check_positive(self.max_det, "pose.max_det")
+
+
+@dataclass(frozen=True)
+class SmoothingConfig:
+    ema_alpha: float
+    max_missing_frames: int
+
+    def __post_init__(self) -> None:
+        _require(0.0 < self.ema_alpha <= 1.0, "smoothing.ema_alpha must be in (0, 1]")
+        _require(self.max_missing_frames >= 0, "smoothing.max_missing_frames must be >= 0")
+
+
+@dataclass(frozen=True)
+class ViewConfig:
+    mode: str
+    side_max_ratio: float
+    front_min_ratio: float
+    window: int
+
+    def __post_init__(self) -> None:
+        _require(self.mode in VIEW_MODES, f"view.mode must be one of {VIEW_MODES}")
+        _require(
+            self.side_max_ratio < self.front_min_ratio,
+            "view.side_max_ratio must be below view.front_min_ratio",
+        )
+        _check_positive(self.window, "view.window")
+
+
+@dataclass(frozen=True)
+class CalibrationConfig:
+    frames: int
+    min_hip_rel: float
+    max_hip_rel_std: float
+    baseline_update_alpha: float
+    baseline_update_max_progress: float
+
+    def __post_init__(self) -> None:
+        _check_positive(self.frames, "calibration.frames")
+        _check_fraction(self.baseline_update_alpha, "calibration.baseline_update_alpha")
+        _check_fraction(
+            self.baseline_update_max_progress, "calibration.baseline_update_max_progress"
+        )
+
+
+@dataclass(frozen=True)
+class RepConfig:
+    enter_descent: float
+    stand_return: float
+    min_depth_progress: float
+    bottom_hysteresis: float
+    ascent_hysteresis: float
+    min_duration_s: float
+    max_duration_s: float
+    max_missing_frames: int
+
+    def __post_init__(self) -> None:
+        _require(
+            0 < self.stand_return < self.enter_descent < self.min_depth_progress,
+            "reps: need 0 < stand_return < enter_descent < min_depth_progress",
+        )
+        _require(
+            0 < self.bottom_hysteresis < self.ascent_hysteresis,
+            "reps: need 0 < bottom_hysteresis < ascent_hysteresis",
+        )
+        _require(
+            0 <= self.min_duration_s < self.max_duration_s,
+            "reps: need 0 <= min_duration_s < max_duration_s",
+        )
+
+
+@dataclass(frozen=True)
+class DepthRuleConfig:
+    views: tuple[str, ...]
+    max_hip_rel: float
+    span: float
+
+    def __post_init__(self) -> None:
+        _check_views(self.views, "rules.depth.views")
+        _check_positive(self.span, "rules.depth.span")
+
+
+@dataclass(frozen=True)
+class ForwardLeanRuleConfig:
+    views: tuple[str, ...]
+    max_trunk_deg: float
+    max_trunk_minus_shin_deg: float
+    min_progress: float
+    span_deg: float
+    min_duration_s: float
+
+    def __post_init__(self) -> None:
+        _check_views(self.views, "rules.forward_lean.views")
+        _check_positive(self.span_deg, "rules.forward_lean.span_deg")
+
+
+@dataclass(frozen=True)
+class KneeValgusRuleConfig:
+    views: tuple[str, ...]
+    min_knee_ankle_ratio: float
+    min_progress: float
+    span: float
+    min_duration_s: float
+
+    def __post_init__(self) -> None:
+        _check_views(self.views, "rules.knee_valgus.views")
+        _check_positive(self.span, "rules.knee_valgus.span")
+
+
+@dataclass(frozen=True)
+class HeelLiftRuleConfig:
+    views: tuple[str, ...]
+    max_rise: float
+    span: float
+    min_duration_s: float
+
+    def __post_init__(self) -> None:
+        _check_views(self.views, "rules.heel_lift.views")
+        _check_positive(self.span, "rules.heel_lift.span")
+
+
+@dataclass(frozen=True)
+class RulesConfig:
+    depth: DepthRuleConfig
+    forward_lean: ForwardLeanRuleConfig
+    knee_valgus: KneeValgusRuleConfig
+    heel_lift: HeelLiftRuleConfig
+
+
+@dataclass(frozen=True)
+class ScoringWeights:
+    """Maximum penalty (score points) per form error; field names match the label names."""
+
+    insufficient_depth: float
+    excessive_forward_lean: float
+    knee_valgus: float
+    heel_lift: float
+
+    def for_label(self, label: str) -> float:
+        value = getattr(self, label, None)
+        if not isinstance(value, float):
+            raise KeyError(f"No scoring weight for label {label!r}")
+        return value
+
+
+@dataclass(frozen=True)
+class ScoringConfig:
+    min_penalty_fraction: float
+    weights: ScoringWeights
+
+    def __post_init__(self) -> None:
+        _check_fraction(self.min_penalty_fraction, "scoring.min_penalty_fraction")
+
+
+@dataclass(frozen=True)
+class CameraConfig:
+    width: int
+    height: int
+    mirror: bool
+
+
+@dataclass(frozen=True)
+class UIConfig:
+    feedback_seconds: float
+    timeline_reps: int
+
+
+@dataclass(frozen=True)
+class FormGuardConfig:
+    pose: PoseConfig
+    smoothing: SmoothingConfig
+    view: ViewConfig
+    calibration: CalibrationConfig
+    reps: RepConfig
+    rules: RulesConfig
+    scoring: ScoringConfig
+    camera: CameraConfig
+    ui: UIConfig
+
+
+def load_config(path: str | Path | None = None) -> FormGuardConfig:
+    """Load and validate the YAML config (defaults to ``configs/formguard.yaml``)."""
+    config_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    with config_path.open(encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    return build_config(FormGuardConfig, data)
+
+
+def build_config(cls: type[T], data: Any, where: str = "") -> T:
+    """Build dataclass ``cls`` from a nested mapping, strictly checking keys and types."""
+    label = where or "config"
+    _require(isinstance(data, Mapping), f"{label}: expected a mapping, got {type(data).__name__}")
+    _require(is_dataclass(cls), f"{label}: {cls} is not a dataclass")
+    hints = typing.get_type_hints(cls)
+    names = [f.name for f in fields(cls)]  # type: ignore[arg-type]
+    unknown = sorted(set(data) - set(names))
+    missing = [n for n in names if n not in data]
+    _require(not unknown, f"{label}: unknown key(s) {unknown}")
+    _require(not missing, f"{label}: missing key(s) {missing}")
+    kwargs = {
+        name: _convert(data[name], hints[name], f"{where}.{name}" if where else name)
+        for name in names
+    }
+    return cls(**kwargs)
+
+
+def _convert(value: Any, tp: Any, where: str) -> Any:
+    if isinstance(tp, type) and is_dataclass(tp):
+        return build_config(tp, value, where)
+    if typing.get_origin(tp) is tuple:
+        _require(isinstance(value, list | tuple), f"{where}: expected a list")
+        item_type = typing.get_args(tp)[0]
+        return tuple(_convert(v, item_type, f"{where}[{i}]") for i, v in enumerate(value))
+    if tp is bool:
+        _require(isinstance(value, bool), f"{where}: expected true/false")
+        return value
+    if tp is int:
+        _require(isinstance(value, int) and not isinstance(value, bool), f"{where}: expected int")
+        return value
+    if tp is float:
+        _require(
+            isinstance(value, int | float) and not isinstance(value, bool),
+            f"{where}: expected a number",
+        )
+        return float(value)
+    if tp is str:
+        _require(isinstance(value, str), f"{where}: expected a string")
+        return value
+    raise ConfigError(f"{where}: unsupported field type {tp}")

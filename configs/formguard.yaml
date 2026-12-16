@@ -1,0 +1,87 @@
+# FormGuard configuration: every threshold used by the live pipeline lives here.
+# Units: angles in degrees, times in seconds; hip_rel, ratios and progress are unitless.
+# Image coordinates follow OpenCV: x to the right, y DOWN.
+#
+# hip_rel  = (knee_y - hip_y) / (ankle_y - knee_y)
+#            ~1 when standing, 0 with the hip joint level with the knee joint, < 0 below parallel.
+# progress = 1 - hip_rel / standing_hip_rel
+#            0 when standing, 1 when the hips reach knee height.
+
+pose:
+  model: models/yolo26n-pose.pt         # downloaded automatically on first run
+  fallback_model: models/yolo11n-pose.pt
+  imgsz: 640                            # inference size (multiple of 32); 480 is faster
+  device: cpu                           # cpu | mps | cuda:0
+  det_conf: 0.4                         # minimum person-box confidence
+  max_det: 5                            # people detected per frame (we keep one)
+  kpt_conf: 0.5                         # keypoints below this confidence count as missing
+  keep_target_iou: 0.3                  # keep following the same person while box IoU >= this
+  max_lost_frames: 15                   # forget the tracked person after this many empty frames
+
+smoothing:
+  ema_alpha: 0.5                        # 1.0 = no smoothing; lower = smoother but more lag
+  max_missing_frames: 5                 # hold a missing keypoint this long before dropping it
+
+view:
+  mode: auto                            # auto | side | front
+  side_max_ratio: 0.35                  # shoulder width / torso length below this => side view
+  front_min_ratio: 0.55                 # above this => front view (in between: keep current view)
+  window: 15                            # frames in the median used for auto detection
+
+calibration:
+  frames: 15                            # stable standing frames needed before reps are counted
+  min_hip_rel: 0.6                      # hip_rel must be at least this to count as standing
+  max_hip_rel_std: 0.05                 # ...and vary less than this over the window
+  baseline_update_alpha: 0.05           # slow update of the standing reference between reps...
+  baseline_update_max_progress: 0.07    # ...only from frames this close to fully upright
+
+reps:
+  enter_descent: 0.25                   # progress above this starts a rep
+  stand_return: 0.15                    # progress below this ends a rep (back to standing)
+  min_depth_progress: 0.35              # bends shallower than this are not counted as reps
+  bottom_hysteresis: 0.03               # rise from the lowest point that marks the bottom
+  ascent_hysteresis: 0.15               # rise from the lowest point that marks the ascent
+  min_duration_s: 0.6
+  max_duration_s: 12.0
+  max_missing_frames: 15                # lost this long: drop the rep / wait for standing again
+
+rules:
+  depth:                                # -> insufficient_depth
+    views: [side, front]
+    max_hip_rel: 0.1                    # lowest hip_rel must reach this (0 = thigh parallel)
+    span: 0.4                           # this far past the limit = full penalty
+  forward_lean:                         # -> excessive_forward_lean
+    views: [side]
+    max_trunk_deg: 45.0                 # flagged only if the trunk leans more than this from vertical
+    max_trunk_minus_shin_deg: 15.0      # ...AND is this much more inclined than the shin
+    min_progress: 0.3                   # only checked in the lower part of the rep
+    span_deg: 15.0
+    min_duration_s: 0.2                 # the fault must last this long (ignores 1-frame glitches)
+  knee_valgus:                          # -> knee_valgus
+    views: [front]
+    min_knee_ankle_ratio: 0.9           # knee width / ankle width; < 1 means knees inside ankles
+    min_progress: 0.3
+    span: 0.2
+    min_duration_s: 0.2
+  heel_lift:                            # -> heel_lift
+    views: [side]
+    max_rise: 0.08                      # ankle rise during the rep, as a fraction of shin length
+    span: 0.1
+    min_duration_s: 0.2
+
+scoring:
+  min_penalty_fraction: 0.5             # a just-failed check costs this share of its weight
+  weights:                              # rep score = 100 - sum of penalties (clipped at 0)
+    insufficient_depth: 35.0
+    excessive_forward_lean: 30.0
+    knee_valgus: 35.0
+    heel_lift: 20.0
+
+camera:
+  width: 1280
+  height: 720
+  mirror: true                          # mirror the webcam image so it behaves like a mirror
+
+ui:
+  feedback_seconds: 4.0                 # how long last-rep feedback stays on screen
+  timeline_reps: 12                     # reps shown in the on-screen timeline strip

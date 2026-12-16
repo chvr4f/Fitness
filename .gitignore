@@ -1,0 +1,24 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Data, weights and run outputs (never commit raw video or datasets)
+data/
+models/
+runs/
+*.pt
+*.onnx
+*_openvino_model/
+reports/sessions/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Web (phase 5)
+node_modules/
