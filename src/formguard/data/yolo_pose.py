@@ -54,7 +54,9 @@ def format_label(
 ) -> str:
     """One label line from a pixel xyxy box, ``(K, 2)`` pixel keypoints and COCO visibility."""
     x1, y1, x2, y2 = box_xyxy
-    box = np.array([(x1 + x2) / 2 / width, (y1 + y2) / 2 / height, (x2 - x1) / width, (y2 - y1) / height])
+    box = np.array(
+        [(x1 + x2) / 2 / width, (y1 + y2) / 2 / height, (x2 - x1) / width, (y2 - y1) / height]
+    )
     kp = np.zeros((len(xy), 3))
     for k, ((x, y), v) in enumerate(zip(xy, visibility, strict=True)):
         if v > 0 and np.isfinite(x) and np.isfinite(y):

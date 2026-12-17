@@ -9,11 +9,12 @@ import pytest
 from synth import SquatSpec, detection, pose_at, squat_session
 
 from formguard.config import FormGuardConfig
+from formguard.exercises import SquatExercise
 from formguard.pipeline import FormGuardPipeline
 from formguard.pose import MainPersonTracker
-from formguard.rules import CheckResult, CheckStatus, FormLabel, RepAssessment
+from formguard.rules import SQUAT_FEEDBACK, CheckResult, CheckStatus, FormLabel, RepAssessment
 from formguard.scoring import check_penalty, rep_score, session_score
-from formguard.session import CSV_FIELDS, CsvRepLogger
+from formguard.session import CsvRepLogger, csv_fields
 
 
 def _check(label: FormLabel, status: CheckStatus, excess: float = 0.0) -> CheckResult:
@@ -21,17 +22,16 @@ def _check(label: FormLabel, status: CheckStatus, excess: float = 0.0) -> CheckR
 
 
 def test_penalty_is_graded_and_capped(cfg: FormGuardConfig) -> None:
-    weight = cfg.scoring.weights.insufficient_depth
+    weights = cfg.squat.weights
+    weight = weights.insufficient_depth
     lo = cfg.scoring.min_penalty_fraction
     fail = CheckStatus.FAIL
-    assert check_penalty(_check(FormLabel.INSUFFICIENT_DEPTH, fail, 0.0), cfg.scoring) == (
-        pytest.approx(lo * weight)
-    )
-    assert check_penalty(_check(FormLabel.INSUFFICIENT_DEPTH, fail, 5.0), cfg.scoring) == (
-        pytest.approx(weight)
-    )
+    just_failed = _check(FormLabel.INSUFFICIENT_DEPTH, fail, 0.0)
+    assert check_penalty(just_failed, weights, cfg.scoring) == pytest.approx(lo * weight)
+    far_failed = _check(FormLabel.INSUFFICIENT_DEPTH, fail, 5.0)
+    assert check_penalty(far_failed, weights, cfg.scoring) == pytest.approx(weight)
     na = _check(FormLabel.KNEE_VALGUS, CheckStatus.NOT_APPLICABLE)
-    assert check_penalty(na, cfg.scoring) == 0.0
+    assert check_penalty(na, weights, cfg.scoring) == 0.0
 
 
 def test_rep_score_never_negative(cfg: FormGuardConfig) -> None:
@@ -44,7 +44,8 @@ def test_rep_score_never_negative(cfg: FormGuardConfig) -> None:
             FormLabel.HEEL_LIFT,
         )
     )
-    assert rep_score(RepAssessment(checks), cfg.scoring) == 0.0
+    assessment = RepAssessment(checks, SQUAT_FEEDBACK)
+    assert rep_score(assessment, cfg.squat.weights, cfg.scoring) == 0.0
 
 
 def test_session_score() -> None:
@@ -53,17 +54,20 @@ def test_session_score() -> None:
 
 
 def test_csv_log_written_per_rep(cfg: FormGuardConfig, tmp_path: Path) -> None:
-    pipeline = FormGuardPipeline(cfg)
+    pipeline = FormGuardPipeline(cfg, exercise="squat")
     logger = CsvRepLogger(tmp_path)
+    columns = SquatExercise.csv_columns
     for t, detections in squat_session(SquatSpec(view="side", heel_rise_px=15.0), reps=3):
         result = pipeline.process_detections(detections, t)
         if result.completed:
-            logger.log(result.completed)
+            logger.log(result.completed, columns)
     logger.close()
     assert logger.path is not None
+    assert "_squat_" in logger.path.name
     with logger.path.open() as fh:
         rows = list(csv.DictReader(fh))
-    assert tuple(rows[0].keys()) == CSV_FIELDS
+    assert tuple(rows[0].keys()) == csv_fields(columns)
+    assert rows[0]["exercise"] == "squat"
     assert [row["rep"] for row in rows] == ["1", "2", "3"]
     assert all(row["labels"] == "heel_lift" for row in rows)
     assert all(row["knee_valgus"] == "n/a" for row in rows)
@@ -89,7 +93,7 @@ def test_tracker_ignores_bystander_and_prefers_largest_at_start() -> None:
 
 
 def test_pipeline_result_without_person(cfg: FormGuardConfig) -> None:
-    result = FormGuardPipeline(cfg).process_detections([], 0.0)
+    result = FormGuardPipeline(cfg, exercise="squat").process_detections([], 0.0)
     assert not result.person_found
     assert math.isnan(result.progress)
     assert result.completed is None

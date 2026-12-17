@@ -9,7 +9,7 @@ from formguard.reps import Phase
 
 
 def run(cfg: FormGuardConfig, stream, view_mode: str = "auto") -> FormGuardPipeline:
-    pipeline = FormGuardPipeline(cfg)
+    pipeline = FormGuardPipeline(cfg, exercise="squat")
     pipeline.set_view_mode(view_mode)
     for t, detections in stream:
         pipeline.process_detections(detections, t)
@@ -19,7 +19,7 @@ def run(cfg: FormGuardConfig, stream, view_mode: str = "auto") -> FormGuardPipel
 def test_counts_clean_reps(cfg: FormGuardConfig) -> None:
     pipeline = run(cfg, squat_session(SquatSpec(), reps=5))
     assert pipeline.counter.count == 5
-    assert pipeline.counter.phase is Phase.STANDING
+    assert pipeline.counter.phase is Phase.TOP
 
 
 def test_counts_reps_with_keypoint_noise(cfg: FormGuardConfig) -> None:
@@ -59,7 +59,7 @@ def test_long_tracking_loss_drops_the_rep(cfg: FormGuardConfig, gap_start: int) 
     """If the athlete is lost for long and reappears mid-squat, that squat must not count."""
     stream = squat_session(SquatSpec(down_s=1.5, up_s=1.5), reps=1)
     lead = int(1.5 * 30)
-    gap = range(lead + gap_start, lead + gap_start + cfg.reps.max_missing_frames + 5)
+    gap = range(lead + gap_start, lead + gap_start + cfg.squat.reps.max_missing_frames + 5)
     stream = [(t, [] if i in gap else d) for i, (t, d) in enumerate(stream)]
     assert run(cfg, stream).counter.count == 0
 

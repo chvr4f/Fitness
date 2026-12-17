@@ -1,11 +1,15 @@
 # FormGuard
 
-Real-time **back-squat form feedback** from a laptop webcam. FormGuard tracks the athlete's pose,
-counts reps, checks each rep for common form errors, and gives a 0–100 form score per rep and per
-session. It will become a biomechanics risk signal in the SportGuard AI platform.
+Real-time **squat and push-up form feedback** from a laptop webcam. FormGuard tracks the
+athlete's pose, counts reps, checks each rep for common form errors, and gives a 0–100 form score
+per rep and per session. It will become a biomechanics risk signal in the SportGuard AI platform.
+The back squat is the main exercise (it has the labelled datasets used for fine-tuning and the
+classifier); push-ups are rule-based and suit a classroom demo where squats are not possible.
 
 > **Form feedback / injury-risk indicator only — not a medical diagnosis.**
 > FormGuard never stores video: only keypoint-derived numbers, labels and scores.
+
+**Squat checks**
 
 | Check | Label | View | What is measured |
 |---|---|---|---|
@@ -14,9 +18,17 @@ session. It will become a biomechanics risk signal in the SportGuard AI platform
 | Knee valgus | `knee_valgus` | front | knee width / ankle width ratio in the deep part of the rep |
 | Heel lift | `heel_lift` | side | ankle rise during the rep, as a fraction of shin length |
 
+**Push-up checks** (side view only)
+
+| Check | Label | What is measured |
+|---|---|---|
+| Depth | `insufficient_depth` | elbows must bend to about 90° (≤ 100°) |
+| Hip sag | `hip_sag` | hips more than 15° below the straight shoulder–ankle line |
+| Hip pike | `hip_pike` | hips more than 20° above that line |
+| Lockout | `incomplete_lockout` | arms straight (≥ 145°) at the top before each rep |
+
 A check that cannot be judged from the current view is reported as `n/a`, never as a pass.
-Lean, valgus and heel lift must last at least 0.2 s to count, so one-frame keypoint glitches
-never flag a rep.
+Faults must last at least 0.2 s to count, so one-frame keypoint glitches never flag a rep.
 
 ## Status
 
@@ -24,6 +36,7 @@ never flag a rep.
 |---|---|---|
 | 1 | Live webcam demo: pretrained pose model + rule-based checks, rep counting, score, CSV log | **done** |
 | 2 | Data tooling: frame extraction, label conversion, rep sequences | **done** |
+| 2b | Push-ups as a second exercise for the class demo (rules only) | **done** |
 | 3 | Pose fine-tuning + before/after evaluation | next |
 | 4 | Form classifier (GRU / 1D-CNN) vs rule baseline | |
 | 5 | FastAPI + MySQL + React integration | |
@@ -47,7 +60,8 @@ If YOLO26 is unavailable, FormGuard falls back to `yolo11n-pose.pt` automaticall
 ## Run the live demo
 
 ```bash
-uv run python demo/live_demo.py                  # webcam 0, view detected automatically
+uv run python demo/live_demo.py                  # webcam 0, squats, view detected automatically
+uv run python demo/live_demo.py --exercise pushup  # push-ups
 uv run python demo/live_demo.py --view side      # force side view
 uv run python demo/live_demo.py --view front     # force front view
 uv run python demo/live_demo.py --source 1       # another camera
@@ -59,14 +73,18 @@ uv run python demo/live_demo.py --device mps --imgsz 480         # faster on App
 | Key | Action |
 |---|---|
 | `q` / `Esc` | quit (prints a session summary) |
-| `r` | reset: new session, new CSV, recalibrate standing pose |
+| `r` | reset: new session, new CSV, recalibrate the start position |
+| `e` | switch exercise: squat ↔ push-up (starts a new session) |
 | `v` | cycle view mode: auto → side → front |
 | `f` | toggle fullscreen |
 
 On macOS the first run asks for camera permission for your terminal (or VS Code). If the camera
 does not open, allow it in *System Settings → Privacy & Security → Camera* and restart the terminal.
 
-### How to stand
+The default exercise is `exercise:` in `configs/formguard.yaml` (`squat`); `--exercise` or the
+`e` key overrides it.
+
+### Camera setup: squats
 
 1. Put the laptop on a table, camera roughly at hip height, **2.5–3 m away**. Your whole body,
    feet included, must be visible during the full squat.
@@ -75,32 +93,53 @@ does not open, allow it in *System Settings → Privacy & Security → Camera* a
 3. Stand still for about a second until the calibration message disappears, then squat.
    Each rep is evaluated when you return to standing.
 
+### Camera setup: push-ups
+
+1. Put the laptop **on the floor** (or a low chair), about **2 m to your side**, so the camera
+   sees you exactly side-on. Head to feet must stay in frame, including at the bottom.
+2. Keep the view on `auto` and check that the panel says `View: side`. If it says `front`,
+   turn the laptop until you are side-on: do **not** force side view with a diagonal camera.
+   Tested on real diagonal footage, forced side view counts fake reps and false sag/pike,
+   because elbow angles and the hip line are distorted at an angle.
+3. Hold the top of a push-up (arms straight) until the calibration message disappears, then
+   go. Each rep is evaluated when you are back at the top. Standing up or kneeling pauses
+   counting (the trunk must be at least 50° from vertical).
+
 ### What you see
 
-- Skeleton: the torso turns red on excessive lean, thighs green once depth is reached and red on
-  knee valgus, shins red on heel lift.
-- Left panel: rep count, session score, phase, view, FPS and inference time.
-- Right gauge: live depth with a white line at the depth target.
+- Skeleton: segments turn red while a fault is happening: torso (squat lean / push-up hips),
+  thighs (valgus), shins (heel lift). The thighs (squat) or arms (push-up) turn green once
+  depth is reached.
+- Left panel: exercise, rep count, session score, phase, view, FPS and inference time.
+- Right gauge: live depth, with a white line at the squat depth target.
 - Bottom: feedback for the last rep and a timeline of rep scores.
 
 ### Rep log
 
-Every session writes `reports/sessions/<timestamp>_reps_log.csv`, one row per rep: timing, view,
-the measured metric of each check, pass/fail/n/a per check, labels, feedback and score.
+Every session writes `reports/sessions/<timestamp>_<exercise>_reps_log.csv`, one row per rep:
+timing, view, the measured metric of each check, pass/fail/n/a per check, labels, feedback and
+score. Switching exercise starts a new file (the columns differ).
 
 ## How it works
 
 ```
 frame -> YOLO pose (17 COCO keypoints) -> main person (largest, then tracked by IoU)
-      -> EMA smoothing -> side/front view detection -> per-frame features
-      -> rep state machine on hip_rel -> rule checks -> rep score -> session score -> CSV
+      -> EMA smoothing -> side/front view detection -> per-frame features (per exercise)
+      -> rep state machine on the rep signal -> rule checks -> rep score -> session score -> CSV
 ```
 
-- `hip_rel = (knee_y - hip_y) / (ankle_y - knee_y)` is ~1 standing, 0 at thigh-parallel and
-  negative below. Depth **progress** `= 1 - hip_rel / standing_hip_rel` normalises it to the
-  athlete's own standing pose (calibrated at the start, slowly updated between reps).
-- Reps: `CALIBRATING → STANDING → DESCENDING → BOTTOM → ASCENDING → STANDING`, with hysteresis,
-  a minimum depth and plausible duration, so half bends and jitter are not counted.
+- Each exercise has one **rep signal**, high at the top and ~0 at the bottom, built from the
+  same height ratio on the leg or the arm:
+  `hip_rel = (knee_y - hip_y) / (ankle_y - knee_y)` for squats (~1 standing, 0 at
+  thigh-parallel) and `shoulder_rel = (elbow_y - shoulder_y) / (wrist_y - elbow_y)` for
+  push-ups (~1.2 arms straight, ~0 at the bottom: the forearm plays the shin, the upper arm the
+  thigh). **Progress** `= 1 - signal / rest_signal` normalises it to the athlete's own start
+  position (calibrated at the start, slowly updated between reps), so one state machine with
+  one set of thresholds counts both exercises.
+- Reps: `CALIBRATING → TOP → DESCENDING → BOTTOM → ASCENDING → TOP`, with hysteresis,
+  a minimum depth and plausible duration, so half movements and jitter are not counted.
+- Push-up depth is judged from the elbow angle rather than `shoulder_rel`: on real video the
+  forearms tilt, so shoulder height is only a loose proxy for "elbows at 90°".
 - View: shoulder width / torso length (~0.7 facing the camera, ~0 side-on), median-filtered,
   never switched in the middle of a rep.
 - Faults: lean, valgus and heel lift must persist for `min_duration_s` (0.2 s); the body side
@@ -120,8 +159,13 @@ The live demo is additionally capped by the webcam frame rate (usually 30 FPS).
 
 ### Known limitations
 
-- Diagonal (45°) camera angles are ambiguous for auto view detection: force the view with
-  `--view` or the `v` key, or stand clearly side-on / facing the camera.
+- Diagonal (45°) camera angles are ambiguous for auto view detection. For squats, force the
+  view with `--view` or the `v` key, or stand clearly side-on / facing the camera. For
+  push-ups, turn the camera instead (see above).
+- Push-up thresholds were tuned on the synthetic tests and checked on only one real side-view
+  rep: a public-domain US Navy technique video (Wikimedia Commons), where a correct rep
+  measured elbows 57° at the bottom, 158° at the top and a hip line within ±11°. Do a dry run
+  with your own camera before a live demo; all limits are in the config.
 - Heel lift is inferred from the ankle keypoint (COCO has no heel/toe points), so the feet must
   be fully in frame and the camera must not move.
 
@@ -186,14 +230,15 @@ people). Binus has no subject ids, so its own train/test split is kept.
 ## Development
 
 ```bash
-uv run pytest              # unit + pipeline tests on synthetic squats (no camera needed)
+uv run pytest              # unit + pipeline tests on synthetic squats/push-ups (no camera)
 uv run ruff check .        # lint
 uv run ruff format .       # format
 uv run mypy src demo scripts   # type check
 ```
 
-The tests use a synthetic stick-figure squat generator (`tests/synth.py`) with a known rep
-count, depth, lean, valgus and heel lift, and run the whole pipeline after the pose model.
+The tests use synthetic stick-figure squats and push-ups (`tests/synth.py`) with a known rep
+count and known faults (depth, lean, valgus, heel lift; elbow depth, hip sag/pike, lockout),
+and run the whole pipeline after the pose model, including an overlay smoke test.
 Dataset converters are tested on small fake copies of each dataset's real file layout
 (`tests/datafakes.py`).
 
@@ -207,9 +252,11 @@ src/formguard/
   config.py                typed, strict YAML config loading
   keypoints.py             COCO-17 indices, skeleton, flip indices
   pose.py                  YOLO pose loading (with fallback), inference, main-person tracking
-  features.py              EMA smoothing, view detection, angles, hip_rel, valgus ratio, velocities
-  reps.py                  calibration + rep segmentation state machine
-  rules.py                 rule-based checks (baseline for the learned classifier)
+  features.py              EMA smoothing, view detection, angles, squat features (hip_rel, ...)
+  pushup.py                push-up features (shoulder_rel, elbow angle, hip line) + checks
+  exercises.py             squat / push-up definitions used by the pipeline and the overlay
+  reps.py                  calibration + rep segmentation state machine (any exercise)
+  rules.py                 shared check types + squat checks (baseline for the classifier)
   scoring.py               rep and session scores
   session.py               session state + CSV rep log
   pipeline.py              the per-frame pipeline used by every front end
@@ -230,7 +277,7 @@ scripts/
   prepare_pose_data.py     Roboflow + Penn Action -> data/pose/gym_pose (YOLO pose)
   extract_frames.py        sample frames from videos for labelling
 demo/live_demo.py          OpenCV live demo
-tests/                     pytest suite, synthetic squat generator, fake datasets
+tests/                     pytest suite, synthetic squat/push-up generator, fake datasets
 models/                    downloaded weights (gitignored)
 data/                      raw datasets and derived data (gitignored)
 reports/sessions/          rep CSV logs (gitignored)

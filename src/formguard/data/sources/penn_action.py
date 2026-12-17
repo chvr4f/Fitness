@@ -69,7 +69,9 @@ def discover(raw_dir: Path, cfg: PennActionConfig) -> tuple[list[PennVideo], Rep
     return videos, report
 
 
-def coco_visibility(xy: FloatArray, visible: FloatArray, width: int, height: int) -> NDArray[np.int64]:
+def coco_visibility(
+    xy: FloatArray, visible: FloatArray, width: int, height: int
+) -> NDArray[np.int64]:
     """COCO visibility: 2 visible, 1 annotated but occluded, 0 unlabelled or outside the image."""
     inside = (
         np.all(np.isfinite(xy), axis=1)

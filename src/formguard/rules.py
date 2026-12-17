@@ -1,5 +1,8 @@
 """Rule-based form checks: the interpretable baseline for the learned classifier.
 
+This module holds the check types shared by every exercise and the squat checks; the push-up
+checks live in :mod:`formguard.pushup`.
+
 Each check looks at a completed :class:`~formguard.reps.Rep` and returns PASS, FAIL or N/A.
 Lean, valgus and heel lift must persist for ``min_duration_s`` to count, so a single-frame
 keypoint glitch never flags a rep.
@@ -12,19 +15,18 @@ This is form feedback and an injury-*risk* indicator, not a medical diagnosis.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from formguard.config import VIEW_NAMES as ALL_VIEWS
-from formguard.config import (
-    ForwardLeanRuleConfig,
-    RulesConfig,
-)
+from formguard.config import ForwardLeanRuleConfig, SquatRulesConfig
 from formguard.features import FrameFeatures, View
-from formguard.reps import Rep, StandingReference
+from formguard.reps import Rep
 
 FloatArray = NDArray[np.float64]
 NAN = float("nan")
@@ -32,20 +34,23 @@ NAN = float("nan")
 
 class FormLabel(StrEnum):
     CORRECT = "correct"
-    INSUFFICIENT_DEPTH = "insufficient_depth"
-    EXCESSIVE_FORWARD_LEAN = "excessive_forward_lean"
-    KNEE_VALGUS = "knee_valgus"
-    HEEL_LIFT = "heel_lift"
+    INSUFFICIENT_DEPTH = "insufficient_depth"  # squat and push-up
+    EXCESSIVE_FORWARD_LEAN = "excessive_forward_lean"  # squat
+    KNEE_VALGUS = "knee_valgus"  # squat
+    HEEL_LIFT = "heel_lift"  # squat
+    HIP_SAG = "hip_sag"  # push-up
+    HIP_PIKE = "hip_pike"  # push-up
+    INCOMPLETE_LOCKOUT = "incomplete_lockout"  # push-up
 
 
-ERROR_LABELS: tuple[FormLabel, ...] = (
+SQUAT_ERROR_LABELS: tuple[FormLabel, ...] = (
     FormLabel.INSUFFICIENT_DEPTH,
     FormLabel.EXCESSIVE_FORWARD_LEAN,
     FormLabel.KNEE_VALGUS,
     FormLabel.HEEL_LIFT,
 )
 
-FEEDBACK: dict[FormLabel, str] = {
+SQUAT_FEEDBACK: dict[FormLabel, str] = {
     FormLabel.CORRECT: "Good rep",
     FormLabel.INSUFFICIENT_DEPTH: "Go deeper: hips down to knee height",
     FormLabel.EXCESSIVE_FORWARD_LEAN: "Chest up: too much forward lean",
@@ -76,6 +81,7 @@ class CheckResult:
 @dataclass(frozen=True)
 class RepAssessment:
     checks: tuple[CheckResult, ...]
+    messages: Mapping[FormLabel, str]  # the exercise's feedback text per label
 
     @property
     def failed(self) -> tuple[CheckResult, ...]:
@@ -88,7 +94,7 @@ class RepAssessment:
 
     @property
     def feedback(self) -> tuple[str, ...]:
-        return tuple(FEEDBACK[label] for label in self.labels)
+        return tuple(self.messages[label] for label in self.labels)
 
     def check(self, label: FormLabel) -> CheckResult:
         for c in self.checks:
@@ -104,11 +110,12 @@ def rule_applies(views: tuple[str, ...], view: View | None) -> bool:
     return view.value in views
 
 
-def _not_applicable(label: FormLabel, threshold: float) -> CheckResult:
+def not_applicable(label: FormLabel, threshold: float) -> CheckResult:
     return CheckResult(label, CheckStatus.NOT_APPLICABLE, NAN, threshold, 0.0)
 
 
-def _result(label: FormLabel, value: float, threshold: float, excess: float) -> CheckResult:
+def check_result(label: FormLabel, value: float, threshold: float, excess: float) -> CheckResult:
+    """FAIL if ``excess`` (distance past the threshold, in spans) is positive, else PASS."""
     if excess > 0:
         return CheckResult(label, CheckStatus.FAIL, value, threshold, excess)
     return CheckResult(label, CheckStatus.PASS, value, threshold, 0.0)
@@ -132,18 +139,18 @@ def lean_violation_deg(
     )
 
 
-def heel_rise(ankle_y: float | FloatArray, reference: StandingReference) -> float | FloatArray:
-    """Upward ankle movement since standing, as a fraction of shin length."""
+def heel_rise(ankle_y: float | FloatArray, reference: FrameFeatures) -> float | FloatArray:
+    """Upward ankle movement since standing, as a fraction of the standing shin length."""
     if not (math.isfinite(reference.ankle_y) and reference.shin_len > 0):
         return np.full_like(np.asarray(ankle_y, dtype=np.float64), np.nan)
     return (reference.ankle_y - np.asarray(ankle_y)) / reference.shin_len
 
 
-def _finite_values(values: FloatArray) -> FloatArray:
+def finite_values(values: FloatArray) -> FloatArray:
     return values[np.isfinite(values)]
 
 
-def window_frames(rep: Rep, duration_s: float) -> int:
+def window_frames(rep: Rep[Any], duration_s: float) -> int:
     """Number of frames spanning ``duration_s`` at the rep's frame rate (at least 1)."""
     if duration_s <= 0 or len(rep.frames) < 2:
         return 1
@@ -158,7 +165,7 @@ def sustained_max(values: FloatArray, window: int) -> float:
     window. Returns NaN if no complete window exists.
     """
     if window <= 1:
-        finite = _finite_values(values)
+        finite = finite_values(values)
         return float(finite.max()) if finite.size else NAN
     if values.size < window:
         return NAN
@@ -174,24 +181,26 @@ def sustained_min(values: FloatArray, window: int) -> float:
     return -sustained_max(-values, window)
 
 
-# --------------------------------------------------------------------------- rep checks
+# --------------------------------------------------------------------------- squat rep checks
+
+SquatRep = Rep[FrameFeatures]
 
 
-def check_depth(rep: Rep, rules: RulesConfig) -> CheckResult:
+def check_depth(rep: SquatRep, rules: SquatRulesConfig) -> CheckResult:
     cfg = rules.depth
     label = FormLabel.INSUFFICIENT_DEPTH
-    values = _finite_values(rep.series("hip_rel"))
+    values = finite_values(rep.series("hip_rel"))
     if not rule_applies(cfg.views, rep.view) or values.size == 0:
-        return _not_applicable(label, cfg.max_hip_rel)
+        return not_applicable(label, cfg.max_hip_rel)
     lowest = float(values.min())
-    return _result(label, lowest, cfg.max_hip_rel, (lowest - cfg.max_hip_rel) / cfg.span)
+    return check_result(label, lowest, cfg.max_hip_rel, (lowest - cfg.max_hip_rel) / cfg.span)
 
 
-def check_forward_lean(rep: Rep, rules: RulesConfig) -> CheckResult:
+def check_forward_lean(rep: SquatRep, rules: SquatRulesConfig) -> CheckResult:
     cfg = rules.forward_lean
     label = FormLabel.EXCESSIVE_FORWARD_LEAN
     if not rule_applies(cfg.views, rep.view):
-        return _not_applicable(label, cfg.max_trunk_deg)
+        return not_applicable(label, cfg.max_trunk_deg)
     shallow = rep.progress() < cfg.min_progress
     trunk = rep.series("trunk_lean")
     violation = np.asarray(lean_violation_deg(trunk, rep.series("shin_angle"), cfg), dtype=float)
@@ -200,45 +209,47 @@ def check_forward_lean(rep: Rep, rules: RulesConfig) -> CheckResult:
     window = window_frames(rep, cfg.min_duration_s)
     worst = sustained_max(violation, window)
     if not math.isfinite(worst):
-        return _not_applicable(label, cfg.max_trunk_deg)
-    return _result(label, sustained_max(trunk, window), cfg.max_trunk_deg, worst / cfg.span_deg)
+        return not_applicable(label, cfg.max_trunk_deg)
+    trunk_value = sustained_max(trunk, window)
+    return check_result(label, trunk_value, cfg.max_trunk_deg, worst / cfg.span_deg)
 
 
-def check_knee_valgus(rep: Rep, rules: RulesConfig) -> CheckResult:
+def check_knee_valgus(rep: SquatRep, rules: SquatRulesConfig) -> CheckResult:
     cfg = rules.knee_valgus
     label = FormLabel.KNEE_VALGUS
     if not rule_applies(cfg.views, rep.view):
-        return _not_applicable(label, cfg.min_knee_ankle_ratio)
+        return not_applicable(label, cfg.min_knee_ankle_ratio)
     ratio = rep.series("knee_ankle_ratio")
     ratio[rep.progress() < cfg.min_progress] = np.nan
     lowest = sustained_min(ratio, window_frames(rep, cfg.min_duration_s))
     if not math.isfinite(lowest):
-        return _not_applicable(label, cfg.min_knee_ankle_ratio)
+        return not_applicable(label, cfg.min_knee_ankle_ratio)
     excess = (cfg.min_knee_ankle_ratio - lowest) / cfg.span
-    return _result(label, lowest, cfg.min_knee_ankle_ratio, excess)
+    return check_result(label, lowest, cfg.min_knee_ankle_ratio, excess)
 
 
-def check_heel_lift(rep: Rep, rules: RulesConfig) -> CheckResult:
+def check_heel_lift(rep: SquatRep, rules: SquatRulesConfig) -> CheckResult:
     cfg = rules.heel_lift
     label = FormLabel.HEEL_LIFT
     if not rule_applies(cfg.views, rep.view):
-        return _not_applicable(label, cfg.max_rise)
+        return not_applicable(label, cfg.max_rise)
     rise = np.asarray(heel_rise(rep.series("ankle_y"), rep.reference), dtype=float)
     highest = sustained_max(rise, window_frames(rep, cfg.min_duration_s))
     if not math.isfinite(highest):
-        return _not_applicable(label, cfg.max_rise)
-    return _result(label, highest, cfg.max_rise, (highest - cfg.max_rise) / cfg.span)
+        return not_applicable(label, cfg.max_rise)
+    return check_result(label, highest, cfg.max_rise, (highest - cfg.max_rise) / cfg.span)
 
 
-def assess_rep(rep: Rep, rules: RulesConfig) -> RepAssessment:
-    """Run every rule on a completed rep."""
+def assess_rep(rep: SquatRep, rules: SquatRulesConfig) -> RepAssessment:
+    """Run every squat rule on a completed rep."""
     return RepAssessment(
         checks=(
             check_depth(rep, rules),
             check_forward_lean(rep, rules),
             check_knee_valgus(rep, rules),
             check_heel_lift(rep, rules),
-        )
+        ),
+        messages=SQUAT_FEEDBACK,
     )
 
 
@@ -256,12 +267,12 @@ class LiveStatus:
 def live_status(
     f: FrameFeatures,
     progress: float,
-    reference: StandingReference | None,
+    reference: FrameFeatures | None,
     in_rep: bool,
-    rules: RulesConfig,
-    view: View | None,
+    rules: SquatRulesConfig,
 ) -> LiveStatus:
     """Same rules as :func:`assess_rep`, evaluated on the current frame for live colouring."""
+    view = f.view
     depth_reached = math.isfinite(f.hip_rel) and f.hip_rel <= rules.depth.max_hip_rel
     if not in_rep or not math.isfinite(progress):
         return LiveStatus(depth_reached=depth_reached)

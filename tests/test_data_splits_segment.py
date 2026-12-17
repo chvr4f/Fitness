@@ -87,7 +87,7 @@ def _features(spec: SquatSpec, reps: int, cfg: FormGuardConfig):
 
 
 def test_offline_segmentation_finds_every_rep(cfg: FormGuardConfig) -> None:
-    spans = segment_reps(_features(SquatSpec(), 3, cfg), cfg.reps, cfg.calibration)
+    spans = segment_reps(_features(SquatSpec(), 3, cfg), cfg.squat.reps, cfg.squat.calibration)
     assert len(spans) == 3
     assert all(a.end < b.start for a, b in zip(spans, spans[1:], strict=False))
     # 2 s reps at 30 fps; a span runs between near-upright frames (progress < stand_return),
@@ -98,8 +98,8 @@ def test_offline_segmentation_finds_every_rep(cfg: FormGuardConfig) -> None:
 def test_offline_segmentation_without_standing(cfg: FormGuardConfig) -> None:
     features = _features(SquatSpec(), 1, cfg)
     deep = [f for f in features if f.hip_rel < 0.5]  # never upright
-    assert estimate_standing(deep, cfg.calibration) is None
-    assert segment_reps(deep, cfg.reps, cfg.calibration) == []
+    assert estimate_standing(deep, cfg.squat.calibration) is None
+    assert segment_reps(deep, cfg.squat.reps, cfg.squat.calibration) == []
 
 
 def test_detect_view() -> None:

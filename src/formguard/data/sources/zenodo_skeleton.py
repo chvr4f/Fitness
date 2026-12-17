@@ -127,7 +127,7 @@ def convert(
         t = np.arange(len(keypoints)) / cfg.fps
 
         features = sequence_features(keypoints, visibility, t, None, cfg.min_visibility)
-        spans = segment_reps(features, fg.reps, fg.calibration)
+        spans = segment_reps(features, fg.squat.reps, fg.squat.calibration)
         hip_rel = np.array([f.hip_rel for f in features])
         span, outcome = _pick_span(spans, hip_rel, len(keypoints))
         outcomes[outcome] = outcomes.get(outcome, 0) + 1

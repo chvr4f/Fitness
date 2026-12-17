@@ -1,15 +1,17 @@
-"""FormGuard live demo: real-time back-squat form feedback from a webcam or a video file.
+"""FormGuard live demo: real-time squat / push-up form feedback from a webcam or a video file.
 
 Examples::
 
-    uv run python demo/live_demo.py                      # default webcam, auto view
+    uv run python demo/live_demo.py                      # default webcam, squats, auto view
+    uv run python demo/live_demo.py --exercise pushup    # push-ups (camera side-on, floor level)
     uv run python demo/live_demo.py --view side          # force side view
     uv run python demo/live_demo.py --source clip.mp4    # analyse a video file
     uv run python demo/live_demo.py --source clip.mp4 --no-display   # headless (logs + FPS only)
 
-Keys: q / Esc quit, r reset session, v cycle view (auto -> side -> front), f fullscreen.
-Each session's reps are logged to reports/sessions/<timestamp>_reps_log.csv (numbers only,
-never video).
+Keys: q / Esc quit, r reset session, e switch exercise (squat <-> push-up),
+v cycle view (auto -> side -> front), f fullscreen.
+Each session's reps are logged to reports/sessions/<timestamp>_<exercise>_reps_log.csv
+(numbers only, never video).
 """
 
 from __future__ import annotations
@@ -23,7 +25,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from formguard.config import DEFAULT_CONFIG_PATH, REPO_ROOT, FormGuardConfig, load_config
+from formguard.config import (
+    DEFAULT_CONFIG_PATH,
+    EXERCISE_NAMES,
+    REPO_ROOT,
+    FormGuardConfig,
+    load_config,
+)
 from formguard.overlay import Overlay
 from formguard.pipeline import FormGuardPipeline
 from formguard.pose import PoseEstimator
@@ -38,6 +46,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--source", default="0", help="camera index (default 0) or video file path")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="YAML config file")
+    p.add_argument("--exercise", choices=EXERCISE_NAMES, help="override the config's exercise")
     p.add_argument("--view", choices=VIEW_CYCLE, help="override view mode from the config")
     p.add_argument("--model", help="override pose model weights (e.g. models/yolo11n-pose.pt)")
     p.add_argument("--device", help="override inference device (cpu, mps, cuda:0)")
@@ -64,6 +73,8 @@ def apply_overrides(cfg: FormGuardConfig, args: argparse.Namespace) -> FormGuard
         cfg = dataclasses.replace(cfg, pose=dataclasses.replace(cfg.pose, **pose_changes))
     if args.view:
         cfg = dataclasses.replace(cfg, view=dataclasses.replace(cfg.view, mode=args.view))
+    if args.exercise:
+        cfg = dataclasses.replace(cfg, exercise=args.exercise)
     return cfg
 
 
@@ -71,7 +82,7 @@ def describe_rep(r: RepResult) -> str:
     labels = ", ".join(label.value for label in r.labels)
     view = r.rep.view.value if r.rep.view else "?"
     return (
-        f"rep {r.rep.index:>2} | {r.rep.duration_s:4.1f}s | view {view:<5} | "
+        f"{r.exercise} rep {r.rep.index:>2} | {r.rep.duration_s:4.1f}s | view {view:<5} | "
         f"score {r.score:5.1f} | {labels}"
     )
 
@@ -141,14 +152,19 @@ def main() -> None:
             result = pipeline.process_frame(frame, t)
             meter.tick(result.inference_ms)
             if result.completed is not None:
-                path = logger.log(result.completed)
+                path = logger.log(result.completed, pipeline.exercise.csv_columns)
                 if path not in log_paths:
                     log_paths.append(path)
                 print(describe_rep(result.completed))
 
             if display:
                 overlay.draw(
-                    frame, result, pipeline.session, fps=meter.fps, view_mode=pipeline.view_mode
+                    frame,
+                    result,
+                    pipeline.session,
+                    fps=meter.fps,
+                    view_mode=pipeline.view_mode,
+                    exercise=pipeline.exercise,
                 )
                 cv2.imshow(WINDOW, frame)
                 key = cv2.waitKey(1) & 0xFF
@@ -158,7 +174,14 @@ def main() -> None:
                     pipeline.reset()
                     overlay.reset()
                     logger.new_session()
-                    print("-- session reset: stand still to recalibrate --")
+                    print("-- session reset: hold the start position to recalibrate --")
+                elif key == ord("e"):
+                    names = EXERCISE_NAMES
+                    name = names[(names.index(pipeline.exercise.name) + 1) % len(names)]
+                    pipeline.set_exercise(name)
+                    overlay.reset()
+                    logger.new_session()
+                    print(f"-- exercise: {name} (new session) --")
                 elif key == ord("v"):
                     mode = VIEW_CYCLE[(VIEW_CYCLE.index(pipeline.view_mode) + 1) % 3]
                     pipeline.set_view_mode(mode)
@@ -183,6 +206,7 @@ def main() -> None:
     score = pipeline.session.score
     print("\n=== FormGuard session summary ===")
     print(f"model           {Path(estimator.model_path).name} on {cfg.pose.device}")
+    print(f"exercise        {pipeline.exercise.name}")
     print(f"frames          {meter.frames}")
     drawing = "incl. drawing" if display else "no display"
     print(f"average FPS     {meter.average_fps:.1f} (end-to-end, {drawing})")

@@ -2,6 +2,9 @@
 
 frame -> pose -> main person -> EMA smoothing -> view -> features -> rep state machine
       -> (on rep completion) rules -> score -> session
+
+Everything exercise-specific (features, rules, feedback) comes from the active
+:class:`~formguard.exercises.Exercise`; switch it with :meth:`FormGuardPipeline.set_exercise`.
 """
 
 from __future__ import annotations
@@ -10,16 +13,17 @@ import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from formguard.config import FormGuardConfig
-from formguard.features import FeatureExtractor, FrameFeatures, KeypointSmoother, View, ViewDetector
+from formguard.exercises import Exercise, FeatureExtractorLike, make_exercise
+from formguard.features import KeypointSmoother, View, ViewDetector
 from formguard.pose import Detection, MainPersonTracker, PoseEstimator
-from formguard.reps import Phase, RepCounter
-from formguard.rules import LiveStatus, assess_rep, live_status
-from formguard.scoring import rep_score
+from formguard.reps import Phase, RepCounter, RepFrame
+from formguard.rules import LiveStatus
 from formguard.session import RepResult, Session
 
 FloatArray = NDArray[np.float64]
@@ -32,10 +36,10 @@ class FrameResult:
     t: float
     keypoints: FloatArray | None  # smoothed (17, 2); NaN = missing; None = nobody detected
     box: FloatArray | None
-    features: FrameFeatures | None
+    features: RepFrame | None  # the active exercise's features
     view: View | None
     phase: Phase
-    progress: float  # 0 standing, 1 hips at knee height (NaN before calibration)
+    progress: float  # 0 at the top, 1 at the target depth (NaN before calibration)
     calibration: float  # fraction of calibration frames collected (1.0 once calibrated)
     depth_target: float = math.nan  # progress at which the depth rule is satisfied
     live: LiveStatus = field(default_factory=LiveStatus)
@@ -48,17 +52,31 @@ class FrameResult:
 
 
 class FormGuardPipeline:
-    """Stateful squat analysis for one athlete and one camera."""
+    """Stateful exercise analysis for one athlete and one camera."""
 
-    def __init__(self, cfg: FormGuardConfig, estimator: PoseEstimator | None = None) -> None:
+    def __init__(
+        self,
+        cfg: FormGuardConfig,
+        estimator: PoseEstimator | None = None,
+        exercise: str | None = None,
+    ) -> None:
+        """``exercise`` defaults to ``cfg.exercise``."""
         self.cfg = cfg
         self._estimator = estimator
         self._tracker = MainPersonTracker(cfg.pose.keep_target_iou, cfg.pose.max_lost_frames)
         self._smoother = KeypointSmoother(cfg.smoothing, cfg.pose.kpt_conf)
         self._view = ViewDetector(cfg.view)
-        self._features = FeatureExtractor()
-        self.counter = RepCounter(cfg.reps, cfg.calibration)
         self.session = Session()
+        self.exercise: Exercise[Any] = make_exercise(exercise or cfg.exercise, cfg)
+        self._features: FeatureExtractorLike[Any] = self.exercise.new_extractor()
+        self.counter: RepCounter[Any] = RepCounter(self.exercise.reps, self.exercise.calibration)
+
+    def set_exercise(self, name: str) -> None:
+        """Switch exercise. Starts a new session: reps and calibration are per exercise."""
+        self.exercise = make_exercise(name, self.cfg)
+        self._features = self.exercise.new_extractor()
+        self.counter = RepCounter(self.exercise.reps, self.exercise.calibration)
+        self.session.reset()
 
     @property
     def view_mode(self) -> str:
@@ -116,22 +134,16 @@ class FormGuardPipeline:
             keypoints, person.keypoint_conf, t, view, lock_side=counter.in_rep
         )
 
+        exercise = self.exercise
         rep = counter.update(features)
         completed: RepResult | None = None
         if rep is not None:
-            assessment = assess_rep(rep, self.cfg.rules)
-            completed = RepResult(rep, assessment, rep_score(assessment, self.cfg.scoring))
+            assessment = exercise.assess(rep)
+            completed = RepResult(exercise.name, rep, assessment, exercise.score(assessment))
             self.session.add(completed)
 
-        progress = counter.progress(features.hip_rel)
-        live = live_status(
-            features,
-            progress,
-            counter.current_reference,
-            counter.in_rep,
-            self.cfg.rules,
-            view,
-        )
+        progress = counter.progress(features.rep_signal)
+        live = exercise.live_status(features, progress, counter.current_reference, counter.in_rep)
         return FrameResult(
             t=t,
             keypoints=keypoints,
@@ -141,7 +153,7 @@ class FormGuardPipeline:
             phase=counter.phase,
             progress=progress,
             calibration=self._calibration(),
-            depth_target=counter.progress(self.cfg.rules.depth.max_hip_rel),
+            depth_target=counter.progress(exercise.depth_target),
             live=live,
             completed=completed,
             inference_ms=inference_ms,

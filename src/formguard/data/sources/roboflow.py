@@ -93,7 +93,10 @@ def discover(raw_dir: Path, cfg: RoboflowConfig) -> tuple[RoboflowExport | None,
 def _image_for(label: Path) -> Path | None:
     images_dir = label.parent.parent / "images"
     for ext in IMAGE_EXTENSIONS:
-        for candidate in (images_dir / f"{label.stem}{ext}", images_dir / f"{label.stem}{ext.upper()}"):
+        for candidate in (
+            images_dir / f"{label.stem}{ext}",
+            images_dir / f"{label.stem}{ext.upper()}",
+        ):
             if candidate.exists():
                 return candidate
     return None

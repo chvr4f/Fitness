@@ -6,16 +6,17 @@ Hershey fonts only render ASCII, so all on-screen text is kept ASCII.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import cv2
 import numpy as np
 from numpy.typing import NDArray
 
 from formguard.config import FormGuardConfig
-from formguard.keypoints import KP, SKELETON
+from formguard.exercises import Exercise
+from formguard.keypoints import SKELETON
 from formguard.pipeline import FrameResult
 from formguard.reps import ACTIVE_PHASES
-from formguard.rules import FEEDBACK, FormLabel
 from formguard.session import RepResult, Session
 
 Image = NDArray[np.uint8]
@@ -31,7 +32,7 @@ SKELETON_COLOR: Color = (250, 200, 90)
 PANEL_BG: Color = (25, 25, 25)
 
 DISCLAIMER = "Form feedback only - not a medical diagnosis"
-KEY_HELP = "q quit | r reset | v view | f fullscreen"
+KEY_HELP = "q quit | r reset | e exercise | v view | f fullscreen"
 
 
 def score_color(score: float) -> Color:
@@ -84,54 +85,51 @@ class Overlay:
         *,
         fps: float,
         view_mode: str,
+        exercise: Exercise[Any],
     ) -> Image:
         """Draw everything onto ``img`` in place and return it."""
         if result.completed is not None:
             self._last = result.completed
         s = img.shape[1] / 1280.0  # scale UI with the frame width
         if result.keypoints is not None:
-            self._skeleton(img, result, s)
-        self._stats(img, result, session, fps, view_mode, s)
+            self._skeleton(img, result, exercise, s)
+        self._stats(img, result, session, fps, view_mode, exercise, s)
         self._depth_gauge(img, result, s)
         self._timeline(img, session, s)
-        self._banner(img, result, s)
+        self._banner(img, result, exercise, s)
         self._footer(img, s)
         return img
 
     # ------------------------------------------------------------------ parts
 
-    def _skeleton(self, img: Image, result: FrameResult, s: float) -> None:
+    def _skeleton(self, img: Image, result: FrameResult, exercise: Exercise[Any], s: float) -> None:
+        """Exercise segments in the main colour, green at depth, red while a warning is on."""
         assert result.keypoints is not None
         kp = result.keypoints
+        style = exercise.skeleton
         warnings = result.live.warnings
-        in_rep = result.phase in ACTIVE_PHASES
-        colors: dict[str, Color] = {
-            "head": GREY,
-            "arm": GREY,
-            "torso": RED if FormLabel.EXCESSIVE_FORWARD_LEAN in warnings else SKELETON_COLOR,
-            "thigh": (
-                RED
-                if FormLabel.KNEE_VALGUS in warnings
-                else GREEN
-                if in_rep and result.live.depth_reached
-                else SKELETON_COLOR
-            ),
-            "shin": RED if FormLabel.HEEL_LIFT in warnings else SKELETON_COLOR,
-        }
+        at_depth = result.phase in ACTIVE_PHASES and result.live.depth_reached
+        red_groups = {g for label in warnings for g in style.warnings.get(label, ())}
+        red_joints = {int(j) for label in warnings for j in style.warning_joints.get(label, ())}
+
+        def group_color(group: str) -> Color:
+            if group in red_groups:
+                return RED
+            if at_depth and group in style.depth:
+                return GREEN
+            return SKELETON_COLOR if group in style.active else GREY
+
         thick = max(2, int(round(4 * s)))
         for a, b, group in SKELETON:
             pa, pb = _point(kp[a]), _point(kp[b])
             if pa and pb:
-                cv2.line(img, pa, pb, colors[group], thick, cv2.LINE_AA)
+                cv2.line(img, pa, pb, group_color(group), thick, cv2.LINE_AA)
         radius = max(3, int(round(5 * s)))
         for idx in range(len(kp)):
             p = _point(kp[idx])
-            if p is None:
-                continue
-            color = WHITE
-            if idx in (KP.L_KNEE, KP.R_KNEE) and FormLabel.KNEE_VALGUS in warnings:
-                color = RED
-            cv2.circle(img, p, radius, color, -1, cv2.LINE_AA)
+            if p is not None:
+                color = RED if idx in red_joints else WHITE
+                cv2.circle(img, p, radius, color, -1, cv2.LINE_AA)
 
     def _stats(
         self,
@@ -140,6 +138,7 @@ class Overlay:
         session: Session,
         fps: float,
         view_mode: str,
+        exercise: Exercise[Any],
         s: float,
     ) -> None:
         x, y0, line = int(16 * s), int(16 * s), int(34 * s)
@@ -147,7 +146,7 @@ class Overlay:
         score = session.score
         view = result.view.value if result.view else "detecting"
         inf = f" | {result.inference_ms:.0f} ms" if math.isfinite(result.inference_ms) else ""
-        _text(img, "FormGuard - back squat", (x, y0 + int(24 * s)), 0.7 * s, WHITE, 2)
+        _text(img, f"FormGuard - {exercise.title}", (x, y0 + int(24 * s)), 0.7 * s, WHITE, 2)
         _text(img, f"Reps: {session.rep_count}", (x, y0 + line + int(26 * s)), 0.9 * s, WHITE, 2)
         _text(
             img,
@@ -198,7 +197,7 @@ class Overlay:
             _text(img, label, org, 0.6 * s, WHITE, 2)
             x += size + gap
 
-    def _banner(self, img: Image, result: FrameResult, s: float) -> None:
+    def _banner(self, img: Image, result: FrameResult, exercise: Exercise[Any], s: float) -> None:
         h, w = img.shape[:2]
         last = self._last
         lines: list[str]
@@ -209,10 +208,10 @@ class Overlay:
             color, lines = ORANGE, ["No person detected - step back so your whole body is visible"]
         elif result.calibration < 1.0:
             pct = int(100 * result.calibration)
-            color, lines = ORANGE, [f"Stand still, full body in view - calibrating {pct}%"]
+            color, lines = ORANGE, [f"{exercise.setup_hint} - calibrating {pct}%"]
         elif result.live.warnings:
             color = RED
-            lines = [FEEDBACK[label] for label in sorted(result.live.warnings)]
+            lines = [exercise.feedback[label] for label in sorted(result.live.warnings)]
         else:
             return
         text = "   ".join(lines)
@@ -224,4 +223,5 @@ class Overlay:
         h, w = img.shape[:2]
         _panel(img, 0, h - int(34 * s), w, h, alpha=0.7)
         _text(img, DISCLAIMER, (int(16 * s), h - int(11 * s)), 0.5 * s, GREY)
-        _text(img, KEY_HELP, (w - int(410 * s), h - int(11 * s)), 0.5 * s, GREY)
+        (tw, _), _ = cv2.getTextSize(KEY_HELP, FONT, 0.5 * s, 1)
+        _text(img, KEY_HELP, (w - tw - int(16 * s), h - int(11 * s)), 0.5 * s, GREY)

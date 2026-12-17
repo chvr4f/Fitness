@@ -20,6 +20,7 @@ DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "formguard.yaml"
 
 VIEW_NAMES = ("side", "front")
 VIEW_MODES = ("auto", *VIEW_NAMES)
+EXERCISE_NAMES = ("squat", "pushup")
 
 T = TypeVar("T")
 
@@ -95,9 +96,11 @@ class ViewConfig:
 
 @dataclass(frozen=True)
 class CalibrationConfig:
+    """Calibration of the rest pose (standing for squats, top of the push-up for push-ups)."""
+
     frames: int
-    min_hip_rel: float
-    max_hip_rel_std: float
+    min_signal: float
+    max_signal_std: float
     baseline_update_alpha: float
     baseline_update_max_progress: float
 
@@ -112,7 +115,7 @@ class CalibrationConfig:
 @dataclass(frozen=True)
 class RepConfig:
     enter_descent: float
-    stand_return: float
+    top_return: float
     min_depth_progress: float
     bottom_hysteresis: float
     ascent_hysteresis: float
@@ -122,8 +125,8 @@ class RepConfig:
 
     def __post_init__(self) -> None:
         _require(
-            0 < self.stand_return < self.enter_descent < self.min_depth_progress,
-            "reps: need 0 < stand_return < enter_descent < min_depth_progress",
+            0 < self.top_return < self.enter_descent < self.min_depth_progress,
+            "reps: need 0 < top_return < enter_descent < min_depth_progress",
         )
         _require(
             0 < self.bottom_hysteresis < self.ascent_hysteresis,
@@ -186,7 +189,7 @@ class HeelLiftRuleConfig:
 
 
 @dataclass(frozen=True)
-class RulesConfig:
+class SquatRulesConfig:
     depth: DepthRuleConfig
     forward_lean: ForwardLeanRuleConfig
     knee_valgus: KneeValgusRuleConfig
@@ -194,13 +197,8 @@ class RulesConfig:
 
 
 @dataclass(frozen=True)
-class ScoringWeights:
-    """Maximum penalty (score points) per form error; field names match the label names."""
-
-    insufficient_depth: float
-    excessive_forward_lean: float
-    knee_valgus: float
-    heel_lift: float
+class Weights:
+    """Maximum penalty (score points) per form error; subclass field names are label names."""
 
     def for_label(self, label: str) -> float:
         value = getattr(self, label, None)
@@ -210,9 +208,88 @@ class ScoringWeights:
 
 
 @dataclass(frozen=True)
+class SquatWeights(Weights):
+    insufficient_depth: float
+    excessive_forward_lean: float
+    knee_valgus: float
+    heel_lift: float
+
+
+@dataclass(frozen=True)
+class SquatConfig:
+    calibration: CalibrationConfig
+    reps: RepConfig
+    rules: SquatRulesConfig
+    weights: SquatWeights
+
+
+@dataclass(frozen=True)
+class PushupDepthRuleConfig:
+    max_elbow_deg: float
+    span_deg: float
+    min_duration_s: float
+
+    def __post_init__(self) -> None:
+        _require(0 < self.max_elbow_deg < 180, "pushup.rules.depth.max_elbow_deg out of range")
+        _check_positive(self.span_deg, "pushup.rules.depth.span_deg")
+
+
+@dataclass(frozen=True)
+class BodyLineRuleConfig:
+    """Hip sag or pike: bend at the hip away from the straight shoulder-ankle line."""
+
+    max_deg: float
+    span_deg: float
+    min_duration_s: float
+
+    def __post_init__(self) -> None:
+        _check_positive(self.max_deg, "pushup.rules hip max_deg")
+        _check_positive(self.span_deg, "pushup.rules hip span_deg")
+
+
+@dataclass(frozen=True)
+class LockoutRuleConfig:
+    min_elbow_deg: float
+    span_deg: float
+    top_window_s: float
+
+    def __post_init__(self) -> None:
+        _require(0 < self.min_elbow_deg <= 180, "pushup.rules.lockout.min_elbow_deg out of range")
+        _check_positive(self.span_deg, "pushup.rules.lockout.span_deg")
+        _check_positive(self.top_window_s, "pushup.rules.lockout.top_window_s")
+
+
+@dataclass(frozen=True)
+class PushupRulesConfig:
+    depth: PushupDepthRuleConfig
+    hip_sag: BodyLineRuleConfig
+    hip_pike: BodyLineRuleConfig
+    lockout: LockoutRuleConfig
+
+
+@dataclass(frozen=True)
+class PushupWeights(Weights):
+    insufficient_depth: float
+    hip_sag: float
+    hip_pike: float
+    incomplete_lockout: float
+
+
+@dataclass(frozen=True)
+class PushupConfig:
+    min_trunk_lean_deg: float
+    calibration: CalibrationConfig
+    reps: RepConfig
+    rules: PushupRulesConfig
+    weights: PushupWeights
+
+    def __post_init__(self) -> None:
+        _require(0 < self.min_trunk_lean_deg < 90, "pushup.min_trunk_lean_deg must be in (0, 90)")
+
+
+@dataclass(frozen=True)
 class ScoringConfig:
     min_penalty_fraction: float
-    weights: ScoringWeights
 
     def __post_init__(self) -> None:
         _check_fraction(self.min_penalty_fraction, "scoring.min_penalty_fraction")
@@ -233,15 +310,18 @@ class UIConfig:
 
 @dataclass(frozen=True)
 class FormGuardConfig:
+    exercise: str  # default exercise of the live demo
     pose: PoseConfig
     smoothing: SmoothingConfig
     view: ViewConfig
-    calibration: CalibrationConfig
-    reps: RepConfig
-    rules: RulesConfig
+    squat: SquatConfig
+    pushup: PushupConfig
     scoring: ScoringConfig
     camera: CameraConfig
     ui: UIConfig
+
+    def __post_init__(self) -> None:
+        _require(self.exercise in EXERCISE_NAMES, f"exercise must be one of {EXERCISE_NAMES}")
 
 
 def load_config(path: str | Path | None = None) -> FormGuardConfig:

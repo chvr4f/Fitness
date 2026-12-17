@@ -2,6 +2,7 @@
 
 Live, the standing pose is calibrated from the first second. Offline the whole recording is
 known, so the standing pose is estimated from the most upright frames of the sequence instead.
+The datasets are squat-only, so this works on squat :class:`FrameFeatures`.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from numpy.typing import NDArray
 
 from formguard.config import CalibrationConfig, RepConfig
 from formguard.features import FeatureExtractor, FrameFeatures, View, shoulder_width_ratio
-from formguard.reps import RepCounter, StandingReference
+from formguard.reps import RepCounter, rest_pose
 
 FloatArray = NDArray[np.float64]
 
@@ -52,17 +53,17 @@ def sequence_features(
 
 def estimate_standing(
     features: Sequence[FrameFeatures], calib_cfg: CalibrationConfig
-) -> StandingReference | None:
+) -> FrameFeatures | None:
     """Standing pose from the most upright frames, or None if the athlete never stands up."""
     hip_rel = np.array([f.hip_rel for f in features])
     finite = hip_rel[np.isfinite(hip_rel)]
     if finite.size < 3:
         return None
     level = float(np.percentile(finite, 90))
-    if level < calib_cfg.min_hip_rel:
+    if level < calib_cfg.min_signal:
         return None
     upright = [f for f in features if f.valid and f.hip_rel >= level * (1.0 - STANDING_BAND)]
-    return StandingReference.from_frames(upright)
+    return rest_pose(upright)
 
 
 def segment_reps(
@@ -72,7 +73,7 @@ def segment_reps(
     reference = estimate_standing(features, calib_cfg)
     if reference is None:
         return []
-    counter = RepCounter(reps_cfg, calib_cfg)
+    counter: RepCounter[FrameFeatures] = RepCounter(reps_cfg, calib_cfg)
     counter.calibrate(reference)
     index = {id(f): i for i, f in enumerate(features)}
     spans: list[RepSpan] = []

@@ -51,7 +51,9 @@ def discover(raw_dir: Path, cfg: BinusConfig) -> tuple[list[BinusImage], Report]
             continue
         parts = {p.lower() for p in path.relative_to(raw_dir).parts[:-1]}
         split = "test" if "test" in parts else "train" if "train" in parts else ""
-        images.append(BinusImage(path, path.relative_to(raw_dir).as_posix(), cfg.labels[cls], split))
+        images.append(
+            BinusImage(path, path.relative_to(raw_dir).as_posix(), cfg.labels[cls], split)
+        )
     for cls, count in sorted(unknown.items()):
         report.problem(f"{count} images in unknown class folder '{cls}' (see binus.labels)")
     report.found = len(images)

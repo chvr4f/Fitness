@@ -1,5 +1,7 @@
 """Per-frame geometry: keypoint smoothing, view detection and squat features.
 
+Push-up features live in :mod:`formguard.pushup` and reuse the helpers defined here.
+
 Image coordinates follow OpenCV: x to the right, y DOWN. Angles are in degrees. Missing
 values are ``NaN`` throughout, so downstream code can use NumPy's nan-aware reductions.
 """
@@ -8,6 +10,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import NamedTuple
@@ -58,20 +61,30 @@ def inclination_deg(lower: FloatArray, upper: FloatArray) -> float:
     return math.degrees(math.atan2(abs(dx), -dy))
 
 
+def height_ratio(top: FloatArray, joint: FloatArray, end: FloatArray) -> float:
+    """``(joint_y - top_y) / (end_y - joint_y)`` for a two-segment limb ``top-joint-end``.
+
+    How far ``top`` is above ``joint``, in units of the lower segment's height: about 1 with the
+    limb straight and vertical, 0 with the upper segment horizontal and negative below that.
+    It only uses heights, so it works in side and front view. NaN if the lower segment does not
+    clearly point down (a bad detection, or a pose that is not this exercise).
+    """
+    if not _finite(top, joint, end):
+        return NAN
+    lower_dy = end[1] - joint[1]
+    lower_len = math.hypot(*(end - joint))
+    if lower_len < 1e-6 or lower_dy <= 0.2 * lower_len:
+        return NAN
+    return float((joint[1] - top[1]) / lower_dy)
+
+
 def hip_rel(hip: FloatArray, knee: FloatArray, ankle: FloatArray) -> float:
     """Squat depth ratio ``(knee_y - hip_y) / (ankle_y - knee_y)``.
 
     About 1 standing, 0 with the hip joint level with the knee joint (thigh parallel) and
-    negative below parallel. Works in side and front view because it only uses heights.
+    negative below parallel.
     """
-    if not _finite(hip, knee, ankle):
-        return NAN
-    shin_dy = ankle[1] - knee[1]
-    shin_len = math.hypot(*(ankle - knee))
-    # A shin that is not clearly pointing down means a bad detection, not a squat.
-    if shin_len < 1e-6 or shin_dy <= 0.2 * shin_len:
-        return NAN
-    return float((knee[1] - hip[1]) / shin_dy)
+    return height_ratio(hip, knee, ankle)
 
 
 class LegMetrics(NamedTuple):
@@ -100,7 +113,7 @@ def leg_metrics(kp: FloatArray, side: Side) -> LegMetrics:
     )
 
 
-def _mean2(a: float, b: float) -> float:
+def mean_ignoring_nan(a: float, b: float) -> float:
     """Mean of two values ignoring NaN (NaN if both are missing)."""
     if math.isfinite(a) and math.isfinite(b):
         return (a + b) / 2.0
@@ -110,7 +123,7 @@ def _mean2(a: float, b: float) -> float:
 
 
 def mean_leg_metrics(a: LegMetrics, b: LegMetrics) -> LegMetrics:
-    return LegMetrics(*(_mean2(x, y) for x, y in zip(a, b, strict=True)))
+    return LegMetrics(*(mean_ignoring_nan(x, y) for x, y in zip(a, b, strict=True)))
 
 
 def knee_ankle_ratio(kp: FloatArray) -> float:
@@ -223,11 +236,20 @@ class ViewDetector:
 
 
 class SideSelector:
-    """In side view, picks the body side facing the camera (higher keypoint confidence)."""
+    """In side view, picks the body side facing the camera (higher keypoint confidence).
 
-    def __init__(self, alpha: float = 0.2, margin: float = 0.05) -> None:
+    ``joints`` lists the keypoints scored for each side (default: shoulder, hip, knee, ankle).
+    """
+
+    def __init__(
+        self,
+        alpha: float = 0.2,
+        margin: float = 0.05,
+        joints: Mapping[Side, Sequence[int]] | None = None,
+    ) -> None:
         self._alpha = alpha
         self._margin = margin
+        self._joints = joints or {side: body.indices for side, body in BODY_SIDES.items()}
         self.reset()
 
     def reset(self) -> None:
@@ -235,8 +257,8 @@ class SideSelector:
         self.side: Side | None = None
 
     def update(self, conf: FloatArray, allow_switch: bool = True) -> Side:
-        for side, joints in BODY_SIDES.items():
-            score = float(np.mean(conf[joints.indices]))
+        for side, joints in self._joints.items():
+            score = float(np.mean(conf[list(joints)]))
             prev = self._scores.get(side)
             self._scores[side] = score if prev is None else prev + self._alpha * (score - prev)
         best = max(self._scores, key=lambda s: self._scores[s])
@@ -268,6 +290,11 @@ class FrameFeatures:
     hip_rel_vel: float  # per second
     knee_angle_vel: float  # degrees per second
     trunk_lean_vel: float  # degrees per second
+
+    @property
+    def rep_signal(self) -> float:
+        """The value the rep counter tracks (see :mod:`formguard.reps`)."""
+        return self.hip_rel
 
     @property
     def valid(self) -> bool:

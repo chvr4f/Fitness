@@ -48,9 +48,7 @@ def _groups(samples: Sequence[Sample]) -> dict[str, list[int]]:
     return dict(groups)
 
 
-def _assign_folds(
-    groups: dict[str, list[int]], folds: int, rng: random.Random
-) -> dict[str, int]:
+def _assign_folds(groups: dict[str, list[int]], folds: int, rng: random.Random) -> dict[str, int]:
     names = list(groups)
     rng.shuffle(names)
     names.sort(key=lambda g: len(groups[g]), reverse=True)  # stable: big groups first

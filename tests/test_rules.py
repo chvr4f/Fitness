@@ -14,7 +14,7 @@ from formguard.session import RepResult
 
 
 def assess(cfg: FormGuardConfig, spec: SquatSpec, reps: int = 2) -> list[RepResult]:
-    pipeline = FormGuardPipeline(cfg)
+    pipeline = FormGuardPipeline(cfg, exercise="squat")
     for t, detections in squat_session(spec, reps=reps, noise_px=0.5):
         pipeline.process_detections(detections, t)
     assert pipeline.session.rep_count == reps
@@ -93,7 +93,7 @@ def test_brief_keypoint_glitch_is_not_a_fault(cfg: FormGuardConfig) -> None:
         jumped = det.keypoints.copy()
         jumped[[KP.L_ANKLE, KP.R_ANKLE], 1] -= 40.0  # 0.4 shin lengths up
         stream[i] = (t, [replace(det, keypoints=jumped)])
-    pipeline = FormGuardPipeline(cfg)
+    pipeline = FormGuardPipeline(cfg, exercise="squat")
     for t, detections in stream:
         pipeline.process_detections(detections, t)
     (result,) = pipeline.session.results

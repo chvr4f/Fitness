@@ -107,7 +107,9 @@ def discover(raw_dir: Path, cfg: MendeleyConfig) -> tuple[list[MendeleyVideo], R
     subjects = {v.subject for v in videos}
     report.notes.append(
         f"{len(subjects)} subjects; views "
-        + ", ".join(f"{v}={sum(x.view == v for x in videos)}" for v in ("front", "side", "diagonal"))
+        + ", ".join(
+            f"{v}={sum(x.view == v for x in videos)}" for v in ("front", "side", "diagonal")
+        )
     )
     return videos, report
 
@@ -136,7 +138,7 @@ def convert(
         features = sequence_features(
             vk.keypoints, vk.confidence, vk.t, _view(video.view), fg.pose.kpt_conf
         )
-        spans = segment_reps(features, fg.reps, fg.calibration)
+        spans = segment_reps(features, fg.squat.reps, fg.squat.calibration)
         if not spans:
             report.problem(f"{video.source}: no complete rep found")
         for rep_index, span in enumerate(spans, 1):
