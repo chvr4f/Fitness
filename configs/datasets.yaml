@@ -47,12 +47,27 @@ binus:
     bad back: excessive_forward_lean    # "spinal misalignment": closest FormGuard label
     bad heel: heel_lift
 
-# Penn Action: 13-joint annotations; only the squat videos are used (pose fine-tuning).
+# Penn Action: 13-joint annotations; squat and push-up videos only (pose fine-tuning).
 penn_action:
   dir: penn_action
-  action: squat
+  actions: [squat, pushup]              # the two exercises of the live demo
   frame_stride: 3                       # keep every 3rd frame (neighbouring frames are near-duplicates)
   val_fraction: 0.15                    # validation videos carved from Penn's own training videos
+
+# Gaps in the pose fine-tuning labels, filled with the pretrained model's predictions on the
+# train and val splits (never test: it is scored against the real labels only).
+# Penn Action labels no face points and only the athlete; trained as-is, the model would learn
+# that faces have no keypoints and that bystanders are background. Existing labels never change.
+pseudo_labels:
+  enabled: true                         # --no-pseudo-labels turns it off (ablation)
+  model: models/yolo26n-pose.pt         # the pretrained model the fine-tuning starts from
+  device: mps                           # cpu | mps | cuda:0
+  imgsz: 640
+  keypoints: [0, 1, 2, 3, 4]            # filled where unlabelled: nose, eyes, ears
+  min_kpt_conf: 0.5                     # a predicted keypoint becomes a label at this confidence
+  match_iou: 0.5                        # detection <-> labelled person: same person
+  min_person_conf: 0.5                  # an unlabelled detected person is added at this confidence
+  max_overlap_iou: 0.3                  # ... if it overlaps no labelled person by more than this
 
 # Roboflow Universe workout_pose-46fqd, exported as "YOLOv8 Pose" (pose fine-tuning).
 roboflow:

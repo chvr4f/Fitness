@@ -23,7 +23,7 @@ from formguard.config import FormGuardConfig
 from formguard.data.config import DatasetsConfig, PathsConfig, load_datasets_config
 from formguard.data.sources import binus, mendeley, penn_action, roboflow, zenodo_skeleton
 from formguard.data.video_keypoints import VideoKeypoints
-from formguard.data.yolo_pose import read_labels
+from formguard.data.yolo_pose import ManifestRow, read_labels, read_manifest, write_manifest
 from formguard.features import inclination_deg
 from formguard.keypoints import FLIP_IDX, KP
 
@@ -156,11 +156,21 @@ def test_penn_action_to_yolo(ds: DatasetsConfig) -> None:
     raw = ds.raw_dir(ds.penn_action.dir)
     make_penn_raw(raw, n_frames=12)
     videos, report = penn_action.discover(raw, ds.penn_action)
-    assert sorted(v.video_id for v in videos) == ["0001", "0002"]  # tennis skipped
+    assert sorted(v.video_id for v in videos) == ["0001", "0002", "0004"]  # tennis skipped
     out = ds.paths.resolve("pose")
     cfg = dataclasses.replace(ds.penn_action, val_fraction=0.0)
-    counts = penn_action.convert_to_yolo(videos, out, cfg, seed=0, report=report)
-    assert counts == {"train": 4, "val": 0, "test": 4}  # 12 frames, every 3rd
+    manifest: list[ManifestRow] = []
+    counts = penn_action.convert_to_yolo(videos, out, cfg, 0, report, manifest)
+    assert counts == {"train": 8, "val": 0, "test": 4}  # 12 frames, every 3rd
+    assert len(manifest) == 12
+    assert {(r.group, r.split) for r in manifest} == {
+        ("squat", "train"),
+        ("squat", "test"),
+        ("pushup", "train"),
+    }
+    assert all((out / r.image).exists() for r in manifest)
+    write_manifest(out / "manifest.csv", manifest)
+    assert read_manifest(out / "manifest.csv") == manifest
     (label,) = read_labels(next((out / "labels" / "train").glob("*.txt")))
     assert label.keypoints[KP.NOSE].tolist() == [0.0, 0.0, 0.0]  # no face points in Penn
     assert label.keypoints[KP.R_ANKLE, 2] == 1  # annotated but occluded

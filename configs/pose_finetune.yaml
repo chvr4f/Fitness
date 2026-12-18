@@ -1,0 +1,42 @@
+# Pose fine-tuning (Phase 3): YOLO26n-pose on the gym pose set built by
+#   uv run python scripts/prepare_pose_data.py
+# Train one variant with:  uv run python scripts/train_pose.py --variant full
+# The best weights are copied to models/formguard-pose-<variant>.pt.
+
+base_model: models/yolo26n-pose.pt     # pretrained on COCO keypoints
+project: runs/pose                     # Ultralytics run folders (gitignored)
+imgsz: 640
+batch: 32
+device: auto                           # auto = NVIDIA GPU, else Apple GPU (mps), else cpu
+workers: 4
+patience: 8                            # stop after this many epochs without val improvement
+optimizer: AdamW
+seed: 42
+warmup_epochs: 1                       # short learning-rate warm-up...
+warmup_bias_lr: 0.0                    # ...starting from 0: Ultralytics' default (0.1) is meant
+                                       # for training from scratch and damages pretrained weights
+fliplr: 0.5                            # horizontal flips swap left/right keypoints (flip_idx)
+mosaic: 1.0
+close_mosaic: 3                        # last epochs without mosaic augmentation
+
+# Variants, compared in the evaluation (`data` = dataset definition, paths resolved by the script):
+#   full         every layer is trained: adapts most to the gym data, may forget general poses
+#   frozen       the backbone (layers 0-10) keeps its COCO features; only neck + head are trained
+#   labels_only  ablation: `full` on the dataset labels without pseudo-labels (build it with
+#                prepare_pose_data.py --no-pseudo-labels --out data/pose/gym_pose_labels_only)
+variants:
+  full:
+    data: configs/gym_pose.yaml
+    freeze: 0
+    lr0: 0.001
+    epochs: 30
+  frozen:
+    data: configs/gym_pose.yaml
+    freeze: 11
+    lr0: 0.002
+    epochs: 30
+  labels_only:
+    data: configs/gym_pose_labels_only.yaml
+    freeze: 0
+    lr0: 0.001
+    epochs: 30

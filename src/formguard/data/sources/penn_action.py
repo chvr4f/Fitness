@@ -1,12 +1,14 @@
-"""Penn Action: 2,326 sports videos with 13 annotated joints per frame (squat class used).
+"""Penn Action: 2,326 sports videos with 13 annotated joints per frame (squat + push-up used).
 
 Layout after extracting ``Penn_Action.tar.gz``::
 
     Penn_Action/frames/<video_id>/000001.jpg ...
     Penn_Action/labels/<video_id>.mat   (x, y, visibility, bbox, action, train, ...)
 
-Squat frames become YOLO-pose training images. Face points (absent in Penn) are left
-unlabelled; joints annotated but marked invisible get COCO visibility 1.
+Frames of the configured actions become YOLO-pose images. Penn's own train/test split is kept
+(validation videos are drawn from its training videos), so no video is in two splits. Face
+points (absent in Penn) are left unlabelled; joints annotated but marked invisible get COCO
+visibility 1.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from numpy.typing import NDArray
 from formguard.data.config import PennActionConfig
 from formguard.data.keypoint_maps import PENN13_TO_COCO17, remap
 from formguard.data.sources import Report
-from formguard.data.yolo_pose import box_from_keypoints, format_label, write_labels
+from formguard.data.yolo_pose import ManifestRow, box_from_keypoints, format_label, write_labels
 
 FloatArray = NDArray[np.float64]
 DATASET = "penn_action"
@@ -38,6 +40,10 @@ class PennVideo:
     @property
     def is_train(self) -> bool:
         return int(self.label["train"]) == 1
+
+    @property
+    def action(self) -> str:
+        return str(self.label.get("action", "")).strip().lower()
 
 
 def load_penn_label(path: Path) -> dict[str, Any]:
@@ -57,7 +63,7 @@ def discover(raw_dir: Path, cfg: PennActionConfig) -> tuple[list[PennVideo], Rep
         except Exception as exc:  # noqa: BLE001 - a corrupt file should not stop the scan
             report.problem(f"{path.name}: unreadable ({exc})")
             continue
-        if str(label.get("action", "")).strip().lower() != cfg.action:
+        if str(label.get("action", "")).strip().lower() not in cfg.actions:
             continue
         frames_dir = path.parent.parent / "frames" / path.stem
         if not frames_dir.is_dir():
@@ -65,7 +71,8 @@ def discover(raw_dir: Path, cfg: PennActionConfig) -> tuple[list[PennVideo], Rep
             continue
         videos.append(PennVideo(path.stem, frames_dir, label))
     report.found = len(videos)
-    report.notes.append(f"{len(label_files)} label files scanned, action '{cfg.action}' kept")
+    per_action = {a: sum(v.action == a for v in videos) for a in cfg.actions}
+    report.notes.append(f"{len(label_files)} label files scanned, videos kept {per_action}")
     return videos, report
 
 
@@ -96,9 +103,17 @@ def _frame_annotation(
 
 
 def convert_to_yolo(
-    videos: list[PennVideo], out_root: Path, cfg: PennActionConfig, seed: int, report: Report
+    videos: list[PennVideo],
+    out_root: Path,
+    cfg: PennActionConfig,
+    seed: int,
+    report: Report,
+    manifest: list[ManifestRow] | None = None,
 ) -> dict[str, int]:
-    """Write sampled squat frames to ``out_root/{images,labels}/{train,val,test}``."""
+    """Write sampled frames to ``out_root/{images,labels}/{train,val,test}``.
+
+    Each written image is also appended to ``manifest`` (if given).
+    """
     train_ids = sorted(v.video_id for v in videos if v.is_train)
     rng = random.Random(seed)
     rng.shuffle(train_ids)
@@ -127,5 +142,10 @@ def convert_to_yolo(
                 [format_label(box, xy, vis, width, height)],
             )
             counts[split] += 1
+            if manifest is not None:
+                image_rel = f"images/{split}/{name}.jpg"
+                manifest.append(
+                    ManifestRow(image_rel, split, DATASET, video.action, video.video_id)
+                )
     report.used = sum(counts.values())
     return counts

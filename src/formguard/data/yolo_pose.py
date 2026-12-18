@@ -10,7 +10,9 @@ All coordinates are normalised by image width/height. Visibility follows COCO: 0
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import csv
+from collections.abc import Iterable
+from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 
 import numpy as np
@@ -104,3 +106,30 @@ def label_to_line(label: PoseLabel) -> str:
         idx = 4 + 3 * k + 2
         parts[idx] = str(int(round(values[idx])))
     return f"{label.cls} " + " ".join(parts)
+
+
+@dataclass(frozen=True)
+class ManifestRow:
+    """Where one image of the built pose dataset came from (used to break down evaluation)."""
+
+    image: str  # path relative to the dataset root, e.g. images/test/penn_0001_000001.jpg
+    split: str  # train / val / test
+    source: str  # dataset, e.g. penn_action
+    group: str  # e.g. the exercise (squat / pushup)
+    video: str  # source video id ("" for still images)
+
+
+MANIFEST_NAME = "manifest.csv"
+
+
+def write_manifest(path: Path, rows: Iterable[ManifestRow]) -> None:
+    names = [f.name for f in fields(ManifestRow)]
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(names)
+        writer.writerows(astuple(r) for r in rows)
+
+
+def read_manifest(path: Path) -> list[ManifestRow]:
+    with path.open(newline="", encoding="utf-8") as fh:
+        return [ManifestRow(**row) for row in csv.DictReader(fh)]

@@ -87,7 +87,8 @@ def test_remap_marks_missing_joints() -> None:
     xy = np.arange(26, dtype=float).reshape(13, 2)
     kp, vis = remap(xy, np.ones(13), PENN13_TO_COCO17)
     assert np.isnan(kp[0]).all() and vis[0] == 0  # nose not in Penn
-    assert kp[5].tolist() == xy[1].tolist() and vis[5] == 1  # left shoulder
+    assert kp[5].tolist() == xy[2].tolist() and vis[5] == 1  # left shoulder (Penn: right first)
+    assert kp[6].tolist() == xy[1].tolist()  # right shoulder
 
 
 def test_yolo_label_round_trip(tmp_path: Path) -> None:

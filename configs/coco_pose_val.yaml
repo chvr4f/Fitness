@@ -1,0 +1,16 @@
+# COCO val2017 person keypoints: a general-pose check for the fine-tuned models (Phase 3).
+# Does fine-tuning on gym videos make the model worse on everyday images? Evaluation only.
+#
+# Download into data/raw/coco_pose/ and extract (see README "Pose fine-tuning"):
+#   coco2017labels-pose.zip  (Ultralytics, 39 MB)  -> coco-pose/labels/val2017, val2017.txt
+#   val2017.zip              (cocodataset.org, 815 MB) -> coco-pose/images/val2017
+# Run: uv run python scripts/eval_pose.py --coco configs/coco_pose_val.yaml
+
+path: data/raw/coco_pose/coco-pose
+train: val2017.txt   # unused (Ultralytics requires the key); nothing is trained on COCO here
+val: val2017.txt
+
+kpt_shape: [17, 3]
+flip_idx: [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
+names:
+  0: person

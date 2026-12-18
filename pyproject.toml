@@ -10,6 +10,10 @@ dependencies = [
     "numpy>=1.26",
     "pyyaml>=6.0",
     "scipy>=1.17.1",
+    # torch/torchvision come with ultralytics; listed here only so that Windows can take the
+    # CUDA (GPU) build below. On Windows, PyPI's torch is CPU-only.
+    "torch>=2.6",
+    "torchvision>=0.21",
 ]
 
 [dependency-groups]
@@ -19,6 +23,24 @@ dev = [
     "mypy>=1.13",
     "types-PyYAML",
 ]
+
+# Windows: PyTorch with CUDA 13.2 for NVIDIA GPUs (needs a recent NVIDIA driver).
+# macOS and Linux keep PyPI's torch (Apple GPU via MPS; Linux wheels already include CUDA).
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+
+[tool.uv]
+# Only lock versions that have ready-made wheels for both machines used in this project.
+required-environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]

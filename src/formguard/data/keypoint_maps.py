@@ -1,6 +1,6 @@
 """Mappings from other skeleton layouts to COCO-17 (index -1 = joint not available).
 
-Left/right always mean the *person's* left/right, as in COCO, MediaPipe and Penn Action.
+Left/right always mean the *person's* left/right, as in COCO and MediaPipe.
 """
 
 from __future__ import annotations
@@ -35,28 +35,34 @@ MEDIAPIPE33_TO_COCO17: tuple[int, ...] = (
 
 #: For each COCO-17 joint, the Penn Action (13 joints) index. Penn has a single "head" joint and
 #: no eyes/ears/nose, so the five face points are left unannotated rather than guessed.
+#:
+#: Penn's joint order is head, then RIGHT before LEFT for every pair (index 1 = right shoulder,
+#: 2 = left shoulder, ...). This was measured, not taken from the dataset (its README gives no
+#: joint order): on Penn's squat/push-up test frames, the pretrained COCO model agrees with the
+#: labels at PCK@0.1 0.67 with this order and 0.08-0.42 with left-first, and the same holds
+#: for front, side and *back* views, so it is the index order, not a viewer-centred left/right.
 PENN13_TO_COCO17: tuple[int, ...] = (
     -1,  # nose
     -1,  # left eye
     -1,  # right eye
     -1,  # left ear
     -1,  # right ear
-    1,  # left shoulder
-    2,  # right shoulder
-    3,  # left elbow
-    4,  # right elbow
-    5,  # left wrist
-    6,  # right wrist
-    7,  # left hip
-    8,  # right hip
-    9,  # left knee
-    10,  # right knee
-    11,  # left ankle
-    12,  # right ankle
+    2,  # left shoulder
+    1,  # right shoulder
+    4,  # left elbow
+    3,  # right elbow
+    6,  # left wrist
+    5,  # right wrist
+    8,  # left hip
+    7,  # right hip
+    10,  # left knee
+    9,  # right knee
+    12,  # left ankle
+    11,  # right ankle
 )
 
 assert len(MEDIAPIPE33_TO_COCO17) == len(PENN13_TO_COCO17) == NUM_KEYPOINTS
-assert MEDIAPIPE33_TO_COCO17[KP.L_HIP] == 23 and PENN13_TO_COCO17[KP.R_ANKLE] == 12
+assert MEDIAPIPE33_TO_COCO17[KP.L_HIP] == 23 and PENN13_TO_COCO17[KP.R_ANKLE] == 11
 
 
 def remap(

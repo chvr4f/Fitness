@@ -10,6 +10,7 @@ import numpy as np
 from synth import SquatSpec, default_conf, depth_profile, detection, pose_at
 
 from formguard.data.keypoint_maps import MEDIAPIPE33_TO_COCO17, PENN13_TO_COCO17
+from formguard.keypoints import KP
 from formguard.pose import Detection
 
 WIDTH, HEIGHT = 1280, 720
@@ -72,7 +73,7 @@ class FakeEstimator:
 
 
 def make_penn_raw(raw: Path, n_frames: int = 12) -> None:
-    """Penn Action layout: one squat video (train), one squat (test), one tennis video."""
+    """Penn Action layout: squat (train), squat (test), tennis (ignored), push-up (train)."""
     from scipy.io import savemat
 
     root = raw / "Penn_Action"
@@ -83,12 +84,13 @@ def make_penn_raw(raw: Path, n_frames: int = 12) -> None:
         if penn_idx >= 0:
             penn[:, penn_idx] = coco[:, coco_idx]
     visibility = np.ones((n_frames, 13), dtype=np.int32)
-    visibility[:, 12] = 0  # right ankle annotated but occluded
+    visibility[:, PENN13_TO_COCO17[KP.R_ANKLE]] = 0  # right ankle annotated but occluded
     bbox = np.tile([300.0, 200.0, 600.0, 700.0], (n_frames, 1))
     for vid, action, train in (
         ("0001", "squat", 1),
         ("0002", "squat", -1),
         ("0003", "tennis_serve", 1),
+        ("0004", "pushup", 1),
     ):
         (root / "labels").mkdir(parents=True, exist_ok=True)
         savemat(

@@ -100,9 +100,15 @@ class BinusConfig:
 @dataclass(frozen=True)
 class PennActionConfig:
     dir: str
-    action: str
+    actions: tuple[str, ...]
     frame_stride: int
     val_fraction: float
+
+    def __post_init__(self) -> None:
+        if not self.actions:
+            raise ConfigError("penn_action.actions must list at least one action")
+        if self.frame_stride < 1:
+            raise ConfigError("penn_action.frame_stride must be >= 1")
 
 
 @dataclass(frozen=True)
@@ -116,6 +122,30 @@ class RoboflowConfig:
 
 
 @dataclass(frozen=True)
+class PseudoLabelConfig:
+    """Gaps in the pose labels filled with a pretrained model (see ``data/pseudo_labels.py``)."""
+
+    enabled: bool
+    model: str
+    device: str
+    imgsz: int
+    keypoints: tuple[int, ...]  # COCO indices filled where the label has none
+    min_kpt_conf: float
+    match_iou: float
+    min_person_conf: float
+    max_overlap_iou: float
+
+    def __post_init__(self) -> None:
+        if any(not 0 <= k < 17 for k in self.keypoints):
+            raise ConfigError("pseudo_labels.keypoints must be COCO indices 0-16")
+        for name in ("min_kpt_conf", "match_iou", "min_person_conf", "max_overlap_iou"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ConfigError(f"pseudo_labels.{name} must be in [0, 1]")
+        if self.max_overlap_iou >= self.match_iou:
+            raise ConfigError("pseudo_labels.max_overlap_iou must be below match_iou")
+
+
+@dataclass(frozen=True)
 class DatasetsConfig:
     paths: PathsConfig
     sequences: SequencesConfig
@@ -125,6 +155,7 @@ class DatasetsConfig:
     binus: BinusConfig
     penn_action: PennActionConfig
     roboflow: RoboflowConfig
+    pseudo_labels: PseudoLabelConfig
 
     def raw_dir(self, dataset_dir: str) -> Path:
         return self.paths.resolve("raw") / dataset_dir

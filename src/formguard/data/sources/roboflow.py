@@ -23,7 +23,13 @@ import yaml
 
 from formguard.data.config import RoboflowConfig
 from formguard.data.sources import Report
-from formguard.data.yolo_pose import label_to_line, read_labels, remap_label, write_labels
+from formguard.data.yolo_pose import (
+    ManifestRow,
+    label_to_line,
+    read_labels,
+    remap_label,
+    write_labels,
+)
 from formguard.keypoints import FLIP_IDX, NUM_KEYPOINTS
 
 DATASET = "roboflow"
@@ -102,8 +108,26 @@ def _image_for(label: Path) -> Path | None:
     return None
 
 
-def convert_to_yolo(export: RoboflowExport, out_root: Path, report: Report) -> dict[str, int]:
-    """Copy images and COCO-ordered labels into ``out_root/{images,labels}/{split}``."""
+def _class_name(meta: dict[str, Any], cls: int) -> str:
+    names = meta.get("names")
+    if isinstance(names, list) and 0 <= cls < len(names):
+        return str(names[cls])
+    if isinstance(names, dict):
+        return str(names.get(cls, cls))
+    return str(cls)
+
+
+def convert_to_yolo(
+    export: RoboflowExport,
+    out_root: Path,
+    report: Report,
+    manifest: list[ManifestRow] | None = None,
+) -> dict[str, int]:
+    """Copy images and COCO-ordered labels into ``out_root/{images,labels}/{split}``.
+
+    Each written image is also appended to ``manifest`` (if given), grouped by its original
+    Roboflow class (e.g. the exercise).
+    """
     counts = {"train": 0, "val": 0, "test": 0}
     for split, folder in export.splits.items():
         for label_path in sorted((folder / "labels").glob("*.txt")):
@@ -123,5 +147,9 @@ def convert_to_yolo(export: RoboflowExport, out_root: Path, report: Report) -> d
             shutil.copy2(image, dst)
             write_labels(out_root / "labels" / split / f"{name}.txt", lines)
             counts[split] += 1
+            if manifest is not None:
+                group = _class_name(export.meta, labels[0].cls) if labels else ""
+                image_rel = f"images/{split}/{dst.name}"
+                manifest.append(ManifestRow(image_rel, split, DATASET, group, ""))
     report.used = sum(counts.values())
     return counts

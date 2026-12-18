@@ -39,7 +39,7 @@ Faults must last at least 0.2 s to count, so one-frame keypoint glitches never f
 | 2 | Data tooling: frame extraction, label conversion, rep sequences | **done** |
 | 2b | Push-ups as a second exercise for the class demo (rules only) | **done** |
 | 2c | Voice coach: spoken rep counts, setup guidance and corrections | **done** |
-| 3 | Pose fine-tuning + before/after evaluation | next |
+| 3 | Pose fine-tuning + before/after evaluation | in progress |
 | 4 | Form classifier (GRU / 1D-CNN) vs rule baseline | |
 | 5 | FastAPI + MySQL + React integration | |
 | 6 | ONNX/OpenVINO export, Gradio fallback, backup recording mode | |
@@ -223,7 +223,8 @@ Only public datasets are used. Download each one yourself into `data/raw/<folder
 | Zenodo 18859797 "Non-standard Squat Posture Detection" (CC BY 4.0) | form classifier: `correct`, `insufficient_depth`, `excessive_forward_lean` | [zenodo.org/records/18859797](https://zenodo.org/records/18859797): `02_Err_GoodMorning.zip` alone contains all three classes | `zenodo_squat_skeleton/` (zips can stay zipped) |
 | Mendeley 10.17632/kgbb3yn47p.3 "Multi-View Raw Video Dataset of Seven Fitness Exercises" (CC BY 4.0) | form classifier: `correct` vs `incorrect` (good/bad per video) | [data.mendeley.com/datasets/kgbb3yn47p/3](https://data.mendeley.com/datasets/kgbb3yn47p/3): download **one** of the three zips (3.1 GB each, same videos) in a browser | `mendeley_fitness_videos/` (extracted) |
 | Zenodo 17558630 "Squat Dataset" (Binus, CC BY 4.0) | single-frame classifier: `correct`, `excessive_forward_lean` (Bad Back), `heel_lift` (Bad Heel) | [zenodo.org/records/17558630](https://zenodo.org/records/17558630): `Dataset.zip` (824 MB) | `binus_squat/` (extracted) |
-| Penn Action | pose fine-tuning (squat videos) | [Penn Action project page](http://dreamdragon.github.io/PennAction/): `Penn_Action.tar.gz` | `penn_action/` (extracted: `Penn_Action/frames`, `Penn_Action/labels`) |
+| Penn Action | pose fine-tuning + gym test set (squat and push-up videos) | [Penn Action project page](http://dreamdragon.github.io/PennAction/): `Penn_Action.tar.gz` (3.2 GB) | `penn_action/` (extracted: `Penn_Action/frames`, `Penn_Action/labels`) |
+| COCO 2017 val keypoints | checks that fine-tuning did not break general pose detection | see [Pose fine-tuning](#pose-fine-tuning-phase-3) | `coco_pose/coco-pose/` |
 | Roboflow Universe `godviewai/workout_pose-46fqd` | pose fine-tuning + gym test frames | [universe.roboflow.com/godviewai/workout_pose-46fqd](https://universe.roboflow.com/godviewai/workout_pose-46fqd): free account, export as **"YOLOv8 Pose"** | `roboflow_workout_pose/` (extracted: `data.yaml`, `train/`, `valid/`, `test/`) |
 
 ```bash
@@ -268,6 +269,104 @@ people). Binus has no subject ids, so its own train/test split is kept.
 - "Shallow" reps bottom out right at the depth rule's threshold, so the rule baseline will
   miss many of them. Phase 4 measures this.
 
+## Pose fine-tuning (Phase 3)
+
+The pretrained YOLO26n-pose model is fine-tuned on squat and push-up frames, then compared with
+the pretrained model on **held-out videos** (Penn Action's own test videos: no video, and so no
+near-identical frame, is in two splits).
+
+```bash
+# 1. Data: Penn Action (see "Datasets") -> YOLO pose format, manifest.csv, pseudo-labels
+uv run python scripts/prepare_pose_data.py
+#    ablation set without pseudo-labels (for the labels_only variant)
+uv run python scripts/prepare_pose_data.py --no-pseudo-labels --out data/pose/gym_pose_labels_only
+
+# 2. COCO val2017 keypoints (general-pose check, ~860 MB)
+mkdir -p data/raw/coco_pose && cd data/raw/coco_pose
+curl -LO https://github.com/ultralytics/assets/releases/download/v0.0.0/coco2017labels-pose.zip
+curl -LO http://images.cocodataset.org/zips/val2017.zip
+unzip -q coco2017labels-pose.zip 'coco-pose/labels/val2017/*' 'coco-pose/val2017.txt'
+unzip -q val2017.zip -d coco-pose/images
+cd ../../..
+
+# 3. Fine-tune (the GPU is picked automatically: NVIDIA, else Apple, else CPU)
+uv run python scripts/train_pose.py --variant full         # all layers
+uv run python scripts/train_pose.py --variant frozen       # backbone frozen, neck + head trained
+uv run python scripts/train_pose.py --variant labels_only  # ablation: full, no pseudo-labels
+uv run python scripts/watch_training.py                    # live progress, from another terminal
+
+# 4. Evaluate every model in models/ on the gym test set, COCO val and two real videos
+#    (default --device mps; use --device 0 on an NVIDIA PC)
+uv run python scripts/eval_pose.py --coco configs/coco_pose_val.yaml \
+    --video path/to/squat_side.mp4:squat --video path/to/pushups_side.mp4:pushup
+```
+
+### Training on a Windows PC with an NVIDIA GPU
+
+Fine-tuning takes about 4 min per epoch on a fanless MacBook Air (and makes it hot); a PC with an
+NVIDIA GPU (8 GB+) is much faster. On Windows, `uv sync` installs PyTorch's CUDA build by itself
+(see `[tool.uv.sources]` in `pyproject.toml`). In PowerShell:
+
+```powershell
+# 0. Update the NVIDIA driver (NVIDIA App): PyTorch's CUDA 13.2 build needs a recent one.
+# 1. Install uv and git, then get the code
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+git clone https://github.com/chvr4f/Fitness.git
+cd Fitness
+git switch phase3
+uv sync
+
+# 2. The prepared data + base model, zipped on the Mac (see below), into the project folder
+Expand-Archive path\to\formguard_pose_data.zip -DestinationPath .
+
+# 3. Check the GPU is used: should print True and the GPU's name
+uv run python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+
+# 4. Train the three variants (add --batch 16 if it says CUDA out of memory)
+uv run python scripts/train_pose.py --variant all
+
+# 5. Zip the results for the Mac
+tar -a -c -f formguard_results.zip models/formguard-pose-full.pt models/formguard-pose-frozen.pt models/formguard-pose-labels_only.pt reports/pose_eval runs/pose
+```
+
+The data zip is made on the Mac, after `prepare_pose_data.py`, with
+`zip -r -X -n .jpg formguard_pose_data.zip data/pose/gym_pose data/pose/gym_pose_labels_only models/yolo26n-pose.pt -x "*.cache"`.
+Back on the Mac, `unzip -o formguard_results.zip` in the project folder, then run the evaluation.
+
+**Pseudo-labels.** Penn Action labels 13 body joints of one person per frame: no face points,
+and no bystanders or spotters. Ultralytics trains a keypoint's confidence towards "labelled or
+not" and every unlabelled person towards "background", so training on those labels as they are
+teaches the model that faces have no keypoints and that bystanders are not people. Before
+training, `prepare_pose_data.py` therefore runs the pretrained model on the **train and val**
+images, fills unlabelled face points where its confidence is ≥ 0.5, and adds confident people
+that overlap no labelled person (`pseudo_labels` in `configs/datasets.yaml`). Existing labels
+never change, and the **test split is never pseudo-labelled**: every score below is against the
+real Penn labels. The `labels_only` variant measures what the pseudo-labels change.
+
+**Penn joint order.** Penn Action's README gives no joint order, and the usual reading (left
+before right) is wrong for this data: on Penn's squat and push-up test frames the pretrained
+COCO model agreed with the labels at a median PCK@0.1 of 0.08 (squat) and 0.42 (push-up) read
+that way, and 0.67 for both with right before left. Front, side **and back** views all agree,
+so it is the index order, not a viewer-centred left/right. `PENN13_TO_COCO17` uses right-first;
+training on the swapped labels would have taught the model to confuse the two sides.
+
+Training settings are in [`configs/pose_finetune.yaml`](configs/pose_finetune.yaml). Each run
+saves its best checkpoint as `models/formguard-pose-<variant>.pt` and its training curve as
+`reports/pose_eval/train_<variant>.csv`. Add `--epochs 1 --fraction 0.05` for a quick trial.
+
+`eval_pose.py` writes `reports/pose_eval/pose_eval.md` (tables), `results.json` and
+`pck_per_keypoint.png`:
+
+- **OKS mAP50-95 / mAP50**: the standard COCO keypoint metric (Ultralytics validator).
+- **PCK@α**: share of labelled keypoints within α × the person's box size of the label.
+  People the model misses count as misses. **Usable PCK** also requires the keypoint
+  confidence to pass `pose.kpt_conf`, because FormGuard ignores keypoints below it.
+- **Feature error**: mean absolute error of the angles and ratios FormGuard's checks use
+  (elbow, knee and hip angle, trunk lean, `hip_rel`, `shoulder_rel`), from predicted vs
+  labelled keypoints. This is what decides whether a check fires.
+- Every metric is also given per exercise (`penn_action/squat`, `penn_action/pushup`).
+- **Videos**: rep count and check results of the full pipeline on each `--video`.
+
 ## Development
 
 ```bash
@@ -290,6 +389,9 @@ Dataset converters are tested on small fake copies of each dataset's real file l
 configs/formguard.yaml     all live-pipeline thresholds
 configs/datasets.yaml      dataset paths, label maps, split settings
 configs/gym_pose.yaml      Ultralytics dataset config for pose fine-tuning
+configs/gym_pose_labels_only.yaml  the same set without pseudo-labels (ablation)
+configs/pose_finetune.yaml fine-tuning settings (full / frozen / labels_only variants)
+configs/coco_pose_val.yaml COCO val2017 keypoints (general-pose regression check)
 src/formguard/
   config.py                typed, strict YAML config loading
   keypoints.py             COCO-17 indices, skeleton, flip indices
@@ -306,6 +408,8 @@ src/formguard/
   coach.py                 voice coach: what to say, and when
   speech.py                text-to-speech on a background thread (macOS / Windows / Linux)
   video.py                 threaded webcam reader, video file reader
+  pose_finetune.py         fine-tuning config -> Ultralytics training arguments
+  pose_eval.py             PCK, detection rate and feature-error metrics
   data/
     samples.py             common rep-sample format, resampling to 64 frames
     keypoint_maps.py       MediaPipe-33 / Penn-13 -> COCO-17
@@ -314,17 +418,23 @@ src/formguard/
     splits.py              subject-wise splits + CV folds
     yolo_pose.py           YOLO-pose label read/write
     frames.py              frame sampling from videos
+    pseudo_labels.py       fill gaps in the pose labels with the pretrained model
     sources/               one converter per dataset
 scripts/
   check_raw_data.py        what is in data/raw, parsing problems
   prepare_sequences.py     form datasets -> data/sequences/*.npz + splits.csv
   prepare_pose_data.py     Roboflow + Penn Action -> data/pose/gym_pose (YOLO pose)
   extract_frames.py        sample frames from videos for labelling
+  train_pose.py            fine-tune the pose model (one variant)
+  watch_training.py        live progress of the fine-tuning runs
+  eval_pose.py             pretrained vs fine-tuned: tables + chart in reports/pose_eval/
 demo/live_demo.py          OpenCV live demo
 tests/                     pytest suite, synthetic squat/push-up generator, fake datasets
 models/                    downloaded weights (gitignored)
 data/                      raw datasets and derived data (gitignored)
 reports/sessions/          rep CSV logs (gitignored)
+reports/pose_eval/         pose evaluation results (committed)
+runs/                      Ultralytics training runs (gitignored)
 ```
 
-Later phases add training/evaluation scripts, `api/`, `web/` and `demo/gradio_app.py`.
+Later phases add the classifier scripts, `api/`, `web/` and `demo/gradio_app.py`.
