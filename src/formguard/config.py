@@ -21,6 +21,7 @@ DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "formguard.yaml"
 VIEW_NAMES = ("side", "front")
 VIEW_MODES = ("auto", *VIEW_NAMES)
 EXERCISE_NAMES = ("squat", "pushup")
+SPEECH_ENGINES = ("auto", "say", "windows", "espeak", "print")
 
 T = TypeVar("T")
 
@@ -309,6 +310,64 @@ class UIConfig:
 
 
 @dataclass(frozen=True)
+class VoiceConfig:
+    """Text-to-speech settings (see :mod:`formguard.speech`)."""
+
+    engine: str  # auto | say (macOS) | windows | espeak (Linux) | print (no sound)
+    voice: str  # engine voice name; "" = the system default
+    rate_wpm: int  # speaking rate, words per minute
+    max_delay_s: float  # an urgent cue (rep count, live warning) not spoken by then is dropped
+
+    def __post_init__(self) -> None:
+        _require(self.engine in SPEECH_ENGINES, f"coach.voice.engine must be in {SPEECH_ENGINES}")
+        _require(80 <= self.rate_wpm <= 400, "coach.voice.rate_wpm must be in [80, 400]")
+        _check_positive(self.max_delay_s, "coach.voice.max_delay_s")
+
+
+@dataclass(frozen=True)
+class CoachPhrases:
+    """What the coach says. Per-exercise phrases are keyed by exercise, then by form label
+    (plus ``start`` and ``get_in_position``); the coach checks they are complete."""
+
+    no_person: str
+    step_back: str
+    turn_side: str
+    ready: str
+    better: str
+    great_form: str
+    set_done: str  # {reps} and {score} are filled in
+    exercises: dict[str, dict[str, str]]
+
+    def __post_init__(self) -> None:
+        missing = [e for e in EXERCISE_NAMES if e not in self.exercises]
+        _require(not missing, f"coach.phrases.exercises: missing exercise(s) {missing}")
+        try:
+            self.set_done.format(reps="3 reps", score=90)
+        except (KeyError, IndexError, ValueError) as exc:
+            msg = f"coach.phrases.set_done may only use {{reps}} and {{score}}: {exc}"
+            raise ConfigError(msg) from exc
+
+
+@dataclass(frozen=True)
+class CoachConfig:
+    """Voice coach timing (see :mod:`formguard.coach`)."""
+
+    enabled: bool
+    voice: VoiceConfig
+    setup_delay_s: float  # a setup problem must last this long before it is mentioned
+    repeat_s: float  # the same cue is not repeated within this time
+    live_min_s: float  # a warning must last this long to be spoken during a rep
+    set_end_s: float  # this long without a rep ends the set (spoken summary)
+    praise_streak: int  # "great form" after this many good reps in a row (0 = never)
+    phrases: CoachPhrases
+
+    def __post_init__(self) -> None:
+        for name in ("setup_delay_s", "repeat_s", "live_min_s", "set_end_s"):
+            _check_positive(getattr(self, name), f"coach.{name}")
+        _require(self.praise_streak >= 0, "coach.praise_streak must be >= 0")
+
+
+@dataclass(frozen=True)
 class FormGuardConfig:
     exercise: str  # default exercise of the live demo
     pose: PoseConfig
@@ -319,6 +378,7 @@ class FormGuardConfig:
     scoring: ScoringConfig
     camera: CameraConfig
     ui: UIConfig
+    coach: CoachConfig
 
     def __post_init__(self) -> None:
         _require(self.exercise in EXERCISE_NAMES, f"exercise must be one of {EXERCISE_NAMES}")

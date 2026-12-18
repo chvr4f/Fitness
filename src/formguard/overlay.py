@@ -32,7 +32,7 @@ SKELETON_COLOR: Color = (250, 200, 90)
 PANEL_BG: Color = (25, 25, 25)
 
 DISCLAIMER = "Form feedback only - not a medical diagnosis"
-KEY_HELP = "q quit | r reset | e exercise | v view | f fullscreen"
+KEY_HELP = "q quit | r reset | e exercise | v view | m mute | f fullscreen"
 
 
 def score_color(score: float) -> Color:
@@ -86,8 +86,13 @@ class Overlay:
         fps: float,
         view_mode: str,
         exercise: Exercise[Any],
+        caption: str | None = None,
+        muted: bool = False,
     ) -> Image:
-        """Draw everything onto ``img`` in place and return it."""
+        """Draw everything onto ``img`` in place and return it.
+
+        ``caption`` is the voice coach's latest cue, shown as a subtitle (``muted``: not spoken).
+        """
         if result.completed is not None:
             self._last = result.completed
         s = img.shape[1] / 1280.0  # scale UI with the frame width
@@ -97,6 +102,8 @@ class Overlay:
         self._depth_gauge(img, result, s)
         self._timeline(img, session, s)
         self._banner(img, result, exercise, s)
+        if caption:
+            self._caption(img, caption, muted, s)
         self._footer(img, s)
         return img
 
@@ -218,6 +225,17 @@ class Overlay:
         y1, y2 = h - int(96 * s), h - int(40 * s)
         _panel(img, 0, y1, w, y2, alpha=0.7)
         _text(img, text, (int(16 * s), y2 - int(17 * s)), 0.8 * s, color, 2)
+
+    def _caption(self, img: Image, caption: str, muted: bool, s: float) -> None:
+        """The coach's latest cue, centred above the feedback banner."""
+        h, w = img.shape[:2]
+        text = f"Coach{' (muted)' if muted else ''}: {caption}"
+        scale = 0.75 * s
+        (tw, th), _ = cv2.getTextSize(text, FONT, scale, 2)
+        x = max(int(8 * s), (w - tw) // 2)
+        y2 = h - int(104 * s)
+        _panel(img, x - int(12 * s), y2 - th - int(14 * s), x + tw + int(12 * s), y2, alpha=0.75)
+        _text(img, text, (x, y2 - int(9 * s)), scale, GREY if muted else WHITE, 2)
 
     def _footer(self, img: Image, s: float) -> None:
         h, w = img.shape[:2]

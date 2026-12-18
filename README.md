@@ -2,7 +2,8 @@
 
 Real-time **squat and push-up form feedback** from a laptop webcam. FormGuard tracks the
 athlete's pose, counts reps, checks each rep for common form errors, and gives a 0–100 form score
-per rep and per session. It will become a biomechanics risk signal in the SportGuard AI platform.
+per rep and per session. A **voice coach** counts reps out loud, guides you into position and
+calls out the most important correction. It will become a biomechanics risk signal in the SportGuard AI platform.
 The back squat is the main exercise (it has the labelled datasets used for fine-tuning and the
 classifier); push-ups are rule-based and suit a classroom demo where squats are not possible.
 
@@ -37,6 +38,7 @@ Faults must last at least 0.2 s to count, so one-frame keypoint glitches never f
 | 1 | Live webcam demo: pretrained pose model + rule-based checks, rep counting, score, CSV log | **done** |
 | 2 | Data tooling: frame extraction, label conversion, rep sequences | **done** |
 | 2b | Push-ups as a second exercise for the class demo (rules only) | **done** |
+| 2c | Voice coach: spoken rep counts, setup guidance and corrections | **done** |
 | 3 | Pose fine-tuning + before/after evaluation | next |
 | 4 | Form classifier (GRU / 1D-CNN) vs rule baseline | |
 | 5 | FastAPI + MySQL + React integration | |
@@ -64,7 +66,9 @@ uv run python demo/live_demo.py                  # webcam 0, squats, view detect
 uv run python demo/live_demo.py --exercise pushup  # push-ups
 uv run python demo/live_demo.py --view side      # force side view
 uv run python demo/live_demo.py --view front     # force front view
-uv run python demo/live_demo.py --source 1       # another camera
+uv run python demo/live_demo.py --source 1       # another camera (e.g. an iPhone, see below)
+uv run python demo/live_demo.py --list-cameras   # which camera numbers exist
+uv run python demo/live_demo.py --no-voice       # no voice coach
 uv run python demo/live_demo.py --source clip.mp4                # analyse a video file
 uv run python demo/live_demo.py --source clip.mp4 --no-display   # headless: CSV + FPS summary
 uv run python demo/live_demo.py --device mps --imgsz 480         # faster on Apple silicon
@@ -76,6 +80,7 @@ uv run python demo/live_demo.py --device mps --imgsz 480         # faster on App
 | `r` | reset: new session, new CSV, recalibrate the start position |
 | `e` | switch exercise: squat ↔ push-up (starts a new session) |
 | `v` | cycle view mode: auto → side → front |
+| `m` | mute / unmute the voice coach (its cues stay on screen as subtitles) |
 | `f` | toggle fullscreen |
 
 On macOS the first run asks for camera permission for your terminal (or VS Code). If the camera
@@ -105,6 +110,41 @@ The default exercise is `exercise:` in `configs/formguard.yaml` (`squat`); `--ex
    go. Each rep is evaluated when you are back at the top. Standing up or kneeling pauses
    counting (the trunk must be at least 50° from vertical).
 
+### Using an iPhone as the camera (easier push-up demo)
+
+On a Mac, an iPhone can be the webcam (**Continuity Camera**, iPhone XR or newer with iOS 16+,
+macOS 13+, same Apple ID, Wi-Fi and Bluetooth on; a USB cable is more reliable). FormGuard keeps
+running on the Mac; the phone only films, so it can sit on the floor exactly side-on.
+
+1. Put the iPhone in landscape on a stand, locked and not moving.
+2. `uv run python demo/live_demo.py --list-cameras`: the iPhone is usually the number that is
+   not the built-in camera (often `1`).
+3. `uv run python demo/live_demo.py --exercise pushup --source 1 --no-mirror`
+
+### Voice coach
+
+The coach speaks with the computer's built-in voice: no internet, no extra install, and only
+the speaker is used (no microphone, nothing recorded). Speech runs in the background, so the
+video never slows down. What it says:
+
+| When | Example |
+|---|---|
+| Start / exercise switch | "Push-ups. Side-on to the camera, then hold the top of a push-up." |
+| Setup problem lasting 2 s | "Step into the camera view", "Step back, I need to see your whole body", "Turn sideways to the camera" (push-ups), "Get into the top of a push-up and hold still" |
+| Start pose calibrated | "Ready. Go!" |
+| Each rep | "3." plus the costliest fault of that rep ("3. Go lower"), "Better!" after a fixed fault, "Great form!" every 3 good reps in a row |
+| A fault lasting during a rep | "Hips up", "Chest up", "Push your knees out", … |
+| 8 s without a rep | "Set done. 10 reps, average score 86." |
+
+It does not nag: the same cue is not repeated within 8 s, there is at most one live cue per rep,
+and a late rep count or correction is skipped rather than said late. A new rep count cuts off
+anything still being said. All phrases and timings are in the `coach:` section of
+[`configs/formguard.yaml`](configs/formguard.yaml).
+
+Voices: macOS `say` (default voice `Samantha`; list them with `say -v '?'`), Windows SAPI
+through PowerShell, Linux `espeak-ng`. Only the macOS voice was tested; on other systems
+check it before a demo. `--voice print` prints the cues instead of speaking.
+
 ### What you see
 
 - Skeleton: segments turn red while a fault is happening: torso (squat lean / push-up hips),
@@ -113,6 +153,7 @@ The default exercise is `exercise:` in `configs/formguard.yaml` (`squat`); `--ex
 - Left panel: exercise, rep count, session score, phase, view, FPS and inference time.
 - Right gauge: live depth, with a white line at the squat depth target.
 - Bottom: feedback for the last rep and a timeline of rep scores.
+- Above it: the voice coach's latest cue as a subtitle (also when muted).
 
 ### Rep log
 
@@ -238,7 +279,8 @@ uv run mypy src demo scripts   # type check
 
 The tests use synthetic stick-figure squats and push-ups (`tests/synth.py`) with a known rep
 count and known faults (depth, lean, valgus, heel lift; elbow depth, hip sag/pike, lockout),
-and run the whole pipeline after the pose model, including an overlay smoke test.
+and run the whole pipeline after the pose model, including an overlay smoke test and the
+voice coach's cues (speech itself is tested with a fake engine, so the tests are silent).
 Dataset converters are tested on small fake copies of each dataset's real file layout
 (`tests/datafakes.py`).
 
@@ -261,6 +303,8 @@ src/formguard/
   session.py               session state + CSV rep log
   pipeline.py              the per-frame pipeline used by every front end
   overlay.py               OpenCV drawing
+  coach.py                 voice coach: what to say, and when
+  speech.py                text-to-speech on a background thread (macOS / Windows / Linux)
   video.py                 threaded webcam reader, video file reader
   data/
     samples.py             common rep-sample format, resampling to 64 frames

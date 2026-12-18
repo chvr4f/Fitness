@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Protocol
+from collections.abc import Callable
+from typing import Any, Protocol
 
 import cv2
 import numpy as np
@@ -120,3 +121,26 @@ def open_source(source: str, cfg: CameraConfig) -> CameraSource | VideoFileSourc
     if isinstance(parsed, int):
         return CameraSource(parsed, cfg)
     return VideoFileSource(parsed)
+
+
+def list_cameras(
+    max_index: int = 6, open_camera: Callable[[int], Any] = cv2.VideoCapture
+) -> list[tuple[int, int, int]]:
+    """``(index, width, height)`` of every camera that opens and delivers a frame.
+
+    OpenCV gives no camera names, so this is how to find e.g. an iPhone used as a webcam
+    (macOS Continuity Camera): it is usually the index that is not the built-in camera.
+    """
+    found: list[tuple[int, int, int]] = []
+    for index in range(max_index):
+        cap = open_camera(index)
+        try:
+            if not cap.isOpened():
+                continue
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                h, w = frame.shape[:2]
+                found.append((index, int(w), int(h)))
+        finally:
+            cap.release()
+    return found

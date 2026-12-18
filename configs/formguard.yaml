@@ -135,3 +135,42 @@ camera:
 ui:
   feedback_seconds: 4.0                 # how long last-rep feedback stays on screen
   timeline_reps: 12                     # reps shown in the on-screen timeline strip
+
+# Voice coach: spoken rep counts, setup guidance and form cues (English).
+# Speech runs in the background and never slows the video. Live demo: `m` mutes, --no-voice
+# turns it off. Coaching cues only, not medical advice; nothing is recorded (speaker only).
+coach:
+  enabled: true
+  voice:
+    engine: auto                        # auto | say (macOS) | windows | espeak (Linux) | print
+    voice: Samantha                     # "" = system default; macOS: `say -v '?'` lists voices
+    rate_wpm: 190                       # speaking rate, words per minute
+    max_delay_s: 1.5                    # a rep count / live cue not spoken by then is dropped
+  setup_delay_s: 2.0                    # a setup problem must last this long to be mentioned
+  repeat_s: 8.0                         # the same cue is not repeated within this time
+  live_min_s: 0.6                       # a live warning must last this long to be spoken mid-rep
+  set_end_s: 8.0                        # this long without a rep ends the set: spoken summary
+  praise_streak: 3                      # "great form" after this many good reps in a row (0 = off)
+  phrases:
+    no_person: Step into the camera view
+    step_back: Step back, I need to see your whole body
+    turn_side: Turn sideways to the camera
+    ready: Ready. Go!
+    better: Better!
+    great_form: Great form!
+    set_done: Set done. {reps}, average score {score}.
+    exercises:
+      squat:
+        start: Squats. Stand side-on or facing the camera, with your whole body in view.
+        get_in_position: Stand tall and hold still
+        insufficient_depth: Go lower
+        excessive_forward_lean: Chest up
+        knee_valgus: Push your knees out
+        heel_lift: Keep your heels down
+      pushup:
+        start: Push-ups. Side-on to the camera, then hold the top of a push-up.
+        get_in_position: Get into the top of a push-up and hold still
+        insufficient_depth: Go lower
+        hip_sag: Hips up
+        hip_pike: Lower your hips
+        incomplete_lockout: Straighten your arms at the top

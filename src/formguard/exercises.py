@@ -35,7 +35,7 @@ from formguard.keypoints import KP
 from formguard.pushup import PushupFeatureExtractor, PushupFeatures
 from formguard.reps import Rep, RepFrame
 from formguard.rules import FormLabel, LiveStatus, RepAssessment
-from formguard.scoring import rep_score
+from formguard.scoring import check_penalty, rep_score
 from formguard.session import MetricColumn
 
 FloatArray = NDArray[np.float64]
@@ -74,6 +74,7 @@ class Exercise(ABC, Generic[F]):
     name: str  # config / CLI name
     title: str  # shown in the UI
     setup_hint: str  # banner text while calibrating the rest pose
+    views: frozenset[View]  # camera views the exercise can be analysed from
     feedback: Mapping[FormLabel, str]
     skeleton: SkeletonStyle
     csv_columns: tuple[MetricColumn, ...]
@@ -110,11 +111,19 @@ class Exercise(ABC, Generic[F]):
     def score(self, assessment: RepAssessment) -> float:
         return rep_score(assessment, self._weights, self._scoring)
 
+    def main_fault(self, assessment: RepAssessment) -> FormLabel | None:
+        """The failed check that cost the most points (what to correct first), or None."""
+        failed = assessment.failed
+        if not failed:
+            return None
+        return max(failed, key=lambda c: check_penalty(c, self._weights, self._scoring)).label
+
 
 class SquatExercise(Exercise[FrameFeatures]):
     name = "squat"
     title = "back squat"
     setup_hint = "Stand still, full body in view"
+    views = frozenset({View.SIDE, View.FRONT})
     feedback = rules.SQUAT_FEEDBACK
     skeleton = SkeletonStyle(
         active=frozenset({"torso", "thigh", "shin"}),
@@ -157,6 +166,7 @@ class PushupExercise(Exercise[PushupFeatures]):
     name = "pushup"
     title = "push-up"
     setup_hint = "Side-on to the camera, hold the top of a push-up"
+    views = frozenset({View.SIDE})
     feedback = pushup.PUSHUP_FEEDBACK
     skeleton = SkeletonStyle(
         active=frozenset({"arm", "torso", "thigh", "shin"}),
