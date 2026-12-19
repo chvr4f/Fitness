@@ -4,11 +4,15 @@
     uv run python scripts/eval_pose.py --model full=models/formguard-pose-full.pt
     uv run python scripts/eval_pose.py --coco configs/coco_pose_val.yaml   # forgetting check
     uv run python scripts/eval_pose.py --video clip.mp4:pushup              # downstream check
+    # one model per process (e.g. in parallel), then one report from all of them:
+    uv run python scripts/eval_pose.py --model full=models/formguard-pose-full.pt --out runs/a
+    uv run python scripts/eval_pose.py --merge runs/a --merge runs/b
 
 For each model, on the gym pose test split (videos never seen in training):
   - OKS mAP50-95 / mAP50 (Ultralytics validator, COCO keypoint sigmas; unlabelled points ignored)
   - detection rate, PCK@0.05/0.1/0.2 per keypoint and per exercise, "usable" PCK (confident
     enough for the live pipeline), and the error of the angles/ratios the form rules use
+  - the PCK difference to the first model, with a 95% confidence interval over the videos
   - mean inference time
 Optionally the same on COCO val2017 (does fine-tuning forget general poses?) and the live
 pipeline's verdicts on video files. Results go to reports/pose_eval/.
@@ -20,26 +24,21 @@ import argparse
 import dataclasses
 import json
 import math
-import time
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
-import yaml
 
 from formguard.config import REPO_ROOT, FormGuardConfig, load_config
-from formguard.data.yolo_pose import MANIFEST_NAME, read_labels, read_manifest
 from formguard.pipeline import FormGuardPipeline
 from formguard.pose import PoseEstimator
-from formguard.pose_eval import PoseEvaluation, person_from_label
+from formguard.pose_eval import ALL_GROUP, evaluate_split, paired_bootstrap
 from formguard.pose_finetune import repo_path, resolved_dataset_yaml
 from formguard.video import VideoFileSource
 
 REPORT_DIR = REPO_ROOT / "reports" / "pose_eval"
 RUNS_DIR = REPO_ROOT / "runs" / "pose"  # resolved dataset YAMLs + Ultralytics val outputs
 PRETRAINED = ("pretrained", "models/yolo26n-pose.pt")
-MIN_LABELLED = 4  # people with fewer labelled keypoints are skipped (too small / cropped)
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,8 +53,15 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--limit", type=int, default=0, help="only N images per dataset (quick run)")
     p.add_argument("--out", type=Path, default=REPORT_DIR)
     p.add_argument(
+        "--merge",
+        action="append",
+        default=[],
+        type=Path,
+        help="--out folder of an earlier run; only write the combined report (repeatable)",
+    )
+    p.add_argument(
         "--chart",
-        default="pretrained,full,frozen",
+        default="pretrained,full,mixed",
         help="models in the per-keypoint chart (at most 3; all models are in the tables)",
     )
     return p.parse_args()
@@ -106,66 +112,6 @@ def ultralytics_metrics(
     }
 
 
-def image_list(data_yaml: Path, split: str) -> tuple[Path, list[Path]]:
-    """Dataset root and image paths of a split (a folder or a .txt list, as Ultralytics allows)."""
-    data = yaml.safe_load(data_yaml.read_text())
-    root = Path(data["path"])
-    entry = root / data[split]
-    if entry.suffix == ".txt":
-        lines = [ln.strip() for ln in entry.read_text().splitlines() if ln.strip()]
-        return root, [(root / ln).resolve() for ln in lines]
-    exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-    return root, sorted(p for p in entry.rglob("*") if p.suffix.lower() in exts)
-
-
-def label_path_for(image: Path) -> Path:
-    parts = list(image.parts)
-    i = len(parts) - 1 - parts[::-1].index("images")
-    parts[i] = "labels"
-    return Path(*parts).with_suffix(".txt")
-
-
-def keypoint_metrics(
-    estimator: PoseEstimator,
-    data_yaml: Path,
-    split: str,
-    default_group: str,
-    usable_conf: float,
-    limit: int,
-) -> tuple[dict[str, Any], float]:
-    root, images = image_list(data_yaml, split)
-    groups: dict[str, str] = {}
-    if (root / MANIFEST_NAME).exists():
-        groups = {r.image: f"{r.source}/{r.group}" for r in read_manifest(root / MANIFEST_NAME)}
-    evaluation = PoseEvaluation(min_iou=0.5, usable_conf=usable_conf)
-    times: list[float] = []
-    used = 0
-    for image_path in images:
-        label_file = label_path_for(image_path)
-        if not label_file.exists():
-            continue  # no labelled person in this image
-        frame = cv2.imread(str(image_path))
-        if frame is None:
-            continue
-        h, w = frame.shape[:2]
-        persons = [
-            person_from_label(lb, w, h)
-            for lb in read_labels(label_file)
-            if int((lb.keypoints[:, 2] > 0).sum()) >= MIN_LABELLED
-        ]
-        if not persons:
-            continue
-        start = time.perf_counter()
-        detections = estimator.detect(np.asarray(frame, dtype=np.uint8))
-        times.append((time.perf_counter() - start) * 1000.0)
-        rel = image_path.relative_to(root).as_posix() if image_path.is_relative_to(root) else ""
-        evaluation.add(persons, detections, groups.get(rel, default_group))
-        used += 1
-        if limit and used >= limit:
-            break
-    return evaluation.summary(), float(np.median(times)) if times else math.nan
-
-
 # --------------------------------------------------------------------------- downstream videos
 
 
@@ -198,6 +144,30 @@ def fmt(value: float, digits: int = 3) -> str:
     return f"{value:.{digits}f}" if isinstance(value, float) and math.isfinite(value) else "-"
 
 
+def difference_table(results: dict[str, Any], models: list[str], groups: list[str]) -> list[str]:
+    """PCK@0.1 of each model minus the first one, with a 95% interval over the test videos."""
+    base = models[0]
+    key = "pck@0.1_per_video"
+    keypoints = {m: results["models"][m]["gym"]["keypoints"] for m in models}
+    if not all(keypoints[m][g].get(key) for m in models for g in groups):
+        return []
+    lines = [
+        f"PCK@0.1 compared with `{base}` (95% confidence interval, resampling whole videos):",
+        "",
+        "| Model | "
+        + " | ".join(f"{g} ({len(keypoints[base][g][key])} videos)" for g in groups)
+        + " |",
+        "|---|" + "---|" * len(groups),
+    ]
+    for m in models[1:]:
+        cells = []
+        for g in groups:
+            diff, low, high = paired_bootstrap(keypoints[base][g][key], keypoints[m][g][key])
+            cells.append(f"{diff:+.3f} ({low:+.3f} to {high:+.3f})")
+        lines.append(f"| {m} | " + " | ".join(cells) + " |")
+    return [*lines, ""]
+
+
 def markdown_report(results: dict[str, Any]) -> str:
     models = list(results["models"])
     lines = ["# Pose fine-tuning: evaluation", ""]
@@ -212,6 +182,12 @@ def markdown_report(results: dict[str, Any]) -> str:
             continue
         title = "Gym test set (held-out videos)" if dataset == "gym" else "COCO val2017 (general)"
         lines += [f"## {title}", ""]
+        if dataset == "gym":
+            lines += [
+                "Only the athlete is labelled in this set, so OKS mAP counts every correctly "
+                "found bystander as a false detection. PCK does not, and is the main metric here.",
+                "",
+            ]
         header = (
             "| Model | OKS mAP50-95 | OKS mAP50 | Detected | PCK@0.05 | PCK@0.1 | PCK@0.2 "
             "| Usable PCK@0.1 | Inference |"
@@ -241,6 +217,8 @@ def markdown_report(results: dict[str, Any]) -> str:
                 kp = results["models"][m][dataset]["keypoints"]
                 lines.append(f"| {m} | " + " | ".join(fmt(kp[g]["pck@0.1"]) for g in groups) + " |")
             lines.append("")
+        if dataset == "gym" and len(models) > 1:
+            lines += difference_table(results, models, [ALL_GROUP, *groups])
         feats = results["models"][models[0]][dataset]["keypoints"]["all"]["features"]
         if feats:
             lines += [
@@ -338,8 +316,36 @@ def plot_pck_per_keypoint(per_model: dict[str, dict[str, float]], path: Path, al
 # --------------------------------------------------------------------------- main
 
 
+def write_report(results: dict[str, Any], out: Path, chart_models: str) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.json").write_text(json.dumps(results, indent=2))
+    (out / "pose_eval.md").write_text(markdown_report(results))
+    chart = [m for m in chart_models.split(",") if m in results["models"]]
+    per_model = {
+        m: results["models"][m]["gym"]["keypoints"]["all"]["pck@0.1_per_keypoint"]
+        for m in (chart or list(results["models"]))[: len(SERIES)]
+    }
+    plot_pck_per_keypoint(per_model, out / "pck_per_keypoint.png", 0.1)
+    print(f"\nWrote {out / 'pose_eval.md'}, results.json and pck_per_keypoint.png")
+
+
+def merge_results(folders: list[Path]) -> dict[str, Any]:
+    """Combine the results.json of runs that evaluated different models with the same settings."""
+    merged: dict[str, Any] = {}
+    for folder in folders:
+        part = json.loads((folder / "results.json").read_text())
+        settings = {k: v for k, v in part.items() if k != "models"}
+        if merged and settings != {k: v for k, v in merged.items() if k != "models"}:
+            raise SystemExit(f"{folder}: evaluated with other settings ({settings})")
+        merged = {**settings, "models": {**merged.get("models", {}), **part["models"]}}
+    return merged
+
+
 def main() -> None:
     args = parse_args()
+    if args.merge:
+        write_report(merge_results(args.merge), args.out, args.chart)
+        return
     cfg = load_config()
     args.out.mkdir(parents=True, exist_ok=True)
     gym_yaml = resolved_dataset_yaml(args.data, RUNS_DIR)
@@ -357,7 +363,9 @@ def main() -> None:
         est = estimator_for(cfg, weights, args.device, args.imgsz)
         est.warmup()  # the first inference on a device is slow: keep it out of the timing
         entry: dict[str, Any] = {"weights": weights}
-        kp, ms = keypoint_metrics(est, gym_yaml, args.split, "gym", cfg.pose.kpt_conf, args.limit)
+        kp, ms = evaluate_split(
+            est.detect, gym_yaml, args.split, "gym", cfg.pose.kpt_conf, args.limit
+        )
         entry["gym"] = {
             "oks": ultralytics_metrics(weights, gym_yaml, args.split, args, f"{name}_gym"),
             "keypoints": kp,
@@ -368,7 +376,9 @@ def main() -> None:
             f"PCK@0.1 {kp['all']['pck@0.1']:.3f}"
         )
         if coco_yaml is not None:
-            kp, ms = keypoint_metrics(est, coco_yaml, "val", "coco", cfg.pose.kpt_conf, args.limit)
+            kp, ms = evaluate_split(
+                est.detect, coco_yaml, "val", "coco", cfg.pose.kpt_conf, args.limit
+            )
             entry["coco"] = {
                 "oks": ultralytics_metrics(weights, coco_yaml, "val", args, f"{name}_coco"),
                 "keypoints": kp,
@@ -379,15 +389,7 @@ def main() -> None:
             entry["videos"] = [video_verdicts(cfg, est, v) for v in args.video]
         results["models"][name] = entry
 
-    (args.out / "results.json").write_text(json.dumps(results, indent=2))
-    (args.out / "pose_eval.md").write_text(markdown_report(results))
-    chart = [m for m in args.chart.split(",") if m in results["models"]] or list(results["models"])
-    per_model = {
-        m: results["models"][m]["gym"]["keypoints"]["all"]["pck@0.1_per_keypoint"]
-        for m in chart[: len(SERIES)]
-    }
-    plot_pck_per_keypoint(per_model, args.out / "pck_per_keypoint.png", 0.1)
-    print(f"\nWrote {args.out / 'pose_eval.md'}, results.json and pck_per_keypoint.png")
+    write_report(results, args.out, args.chart)
 
 
 if __name__ == "__main__":

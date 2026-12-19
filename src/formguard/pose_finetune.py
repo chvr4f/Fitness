@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from formguard.config import REPO_ROOT, ConfigError, build_config
+
+if TYPE_CHECKING:
+    import torch
 
 DEFAULT_FINETUNE_CONFIG = REPO_ROOT / "configs" / "pose_finetune.yaml"
 
@@ -32,6 +36,20 @@ class VariantConfig:
 
 
 @dataclass(frozen=True)
+class MixConfig:
+    """Average of the pretrained and a fine-tuned model's weights (``scripts/mix_pose.py``)."""
+
+    variant: str  # the fine-tuned model to mix with the base model
+    data: str  # dataset YAML whose val split chooses the share (dataset labels only)
+    shares: tuple[float, ...]  # candidate shares of the fine-tuned weights
+    max_pck_loss: float  # keep the smallest share that loses at most this much val PCK@0.1
+
+    def __post_init__(self) -> None:
+        if not self.shares or any(not 0 < s < 1 for s in self.shares) or self.max_pck_loss < 0:
+            raise ConfigError("mix: need shares between 0 and 1 and max_pck_loss >= 0")
+
+
+@dataclass(frozen=True)
 class FinetuneConfig:
     base_model: str
     project: str
@@ -48,10 +66,13 @@ class FinetuneConfig:
     mosaic: float
     close_mosaic: int
     variants: dict[str, VariantConfig]
+    mix: MixConfig
 
     def __post_init__(self) -> None:
         if not self.variants:
             raise ConfigError("pose_finetune: at least one variant is required")
+        if self.mix.variant not in self.variants:
+            raise ConfigError(f"mix.variant: unknown variant {self.mix.variant!r}")
 
     def weights_path(self, variant: str) -> Path:
         """Where the best weights of ``variant`` are kept for the demo and the evaluation."""
@@ -90,6 +111,28 @@ def load_finetune_config(path: str | Path | None = None) -> FinetuneConfig:
     with config_path.open(encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     return build_config(FinetuneConfig, data)
+
+
+def mix_weights(
+    base: Mapping[str, torch.Tensor], tuned: Mapping[str, torch.Tensor], share: float
+) -> dict[str, torch.Tensor]:
+    """``(1 - share) * base + share * tuned`` (integer counters are taken from ``tuned``)."""
+    if base.keys() != tuned.keys():
+        raise ValueError("the two models do not have the same layers")
+    return {
+        k: (1 - share) * base[k].float() + share * t.float() if t.is_floating_point() else t
+        for k, t in tuned.items()
+    }
+
+
+def choose_share(val_pck: Mapping[float, float], tuned_pck: float, max_loss: float) -> float:
+    """Smallest fine-tuned share within ``max_loss`` of the fine-tuned model's val PCK.
+
+    Smallest, because the more pretrained weight is kept, the less general skill is forgotten.
+    Falls back to 1.0 (the fine-tuned model) when every mix loses more.
+    """
+    good = [share for share, pck in val_pck.items() if pck >= tuned_pck - max_loss]
+    return min(good, default=1.0)
 
 
 def pick_device(device: str) -> str:

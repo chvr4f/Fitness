@@ -40,3 +40,13 @@ variants:
     freeze: 0
     lr0: 0.001
     epochs: 30
+
+# Weight mixing (scripts/mix_pose.py): share * fine-tuned + (1 - share) * pretrained weights.
+# Fine-tuning on gym videos only makes the model worse on general photos; keeping part of the
+# pretrained weights brings much of that back. The share is chosen on the val videos only: the
+# smallest one that loses at most `max_pck_loss` PCK@0.1 against the fine-tuned model.
+mix:
+  variant: full
+  data: configs/gym_pose_labels_only.yaml   # val scored against the dataset's own labels
+  shares: [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+  max_pck_loss: 0.01

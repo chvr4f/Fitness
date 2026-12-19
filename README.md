@@ -39,7 +39,7 @@ Faults must last at least 0.2 s to count, so one-frame keypoint glitches never f
 | 2 | Data tooling: frame extraction, label conversion, rep sequences | **done** |
 | 2b | Push-ups as a second exercise for the class demo (rules only) | **done** |
 | 2c | Voice coach: spoken rep counts, setup guidance and corrections | **done** |
-| 3 | Pose fine-tuning + before/after evaluation | in progress |
+| 3 | Pose fine-tuning + before/after evaluation | **done** (in review) |
 | 4 | Form classifier (GRU / 1D-CNN) vs rule baseline | |
 | 5 | FastAPI + MySQL + React integration | |
 | 6 | ONNX/OpenVINO export, Gradio fallback, backup recording mode | |
@@ -295,7 +295,10 @@ uv run python scripts/train_pose.py --variant frozen       # backbone frozen, ne
 uv run python scripts/train_pose.py --variant labels_only  # ablation: full, no pseudo-labels
 uv run python scripts/watch_training.py                    # live progress, from another terminal
 
-# 4. Evaluate every model in models/ on the gym test set, COCO val and two real videos
+# 4. Mix the fine-tuned and the pretrained weights (share chosen on the val videos)
+uv run python scripts/mix_pose.py
+
+# 5. Evaluate every model in models/ on the gym test set, COCO val and two real videos
 #    (default --device mps; use --device 0 on an NVIDIA PC)
 uv run python scripts/eval_pose.py --coco configs/coco_pose_val.yaml \
     --video path/to/squat_side.mp4:squat --video path/to/pushups_side.mp4:pushup
@@ -364,6 +367,12 @@ Training settings are in [`configs/pose_finetune.yaml`](configs/pose_finetune.ya
 saves its best checkpoint as `models/formguard-pose-<variant>.pt` and its training curve as
 `reports/pose_eval/train_<variant>.csv`. Add `--epochs 1 --fraction 0.05` for a quick trial.
 
+**Weight mixing.** Fine-tuning on gym videos only makes the model worse on general photos.
+`mix_pose.py` averages the fine-tuned (`full`) and the pretrained weights, which needs no
+training, and saves `models/formguard-pose-mixed.pt`. It tries several shares on the
+**validation** videos and keeps the smallest fine-tuned share that loses at most 0.01 PCK@0.1
+(`mix` in the config). The test videos and COCO play no part in that choice.
+
 `eval_pose.py` writes `reports/pose_eval/pose_eval.md` (tables), `results.json` and
 `pck_per_keypoint.png`:
 
@@ -376,6 +385,38 @@ saves its best checkpoint as `models/formguard-pose-<variant>.pt` and its traini
   labelled keypoints. This is what decides whether a check fires.
 - Every metric is also given per exercise (`penn_action/squat`, `penn_action/pushup`).
 - **Videos**: rep count and check results of the full pipeline on each `--video`.
+- **Confidence intervals** resample whole videos, because the frames of one video are near-copies.
+
+### Results
+
+Test set: 5,577 frames from 223 Penn Action videos that were not used for training. Full tables:
+[`reports/pose_eval/pose_eval.md`](reports/pose_eval/pose_eval.md).
+
+| Model | PCK@0.1 all | Push-up | Squat | Usable PCK@0.1 | Elbow angle error | COCO OKS mAP50-95 |
+|---|---|---|---|---|---|---|
+| pretrained | 0.742 | 0.600 | 0.817 | 0.731 | 22.4° | **0.568** |
+| full | **0.907** | 0.879 | 0.922 | 0.897 | 13.5° | 0.236 |
+| frozen | **0.907** | 0.872 | **0.926** | 0.897 | 13.2° | 0.321 |
+| labels_only | 0.906 | **0.884** | 0.918 | 0.838 | **13.1°** | 0.021 |
+| mixed (0.7 full + 0.3 pretrained) | **0.907** | 0.881 | 0.921 | **0.898** | 13.4° | 0.378 |
+
+![PCK@0.1 per keypoint](reports/pose_eval/pck_per_keypoint.png)
+
+- **Fine-tuning helps:** +0.165 PCK@0.1 (95% interval +0.14 to +0.19), and +0.28 on push-ups.
+  Every joint improves, elbows the most (0.60-0.63 to 0.90-0.91).
+- **The fine-tuned models are tied on gym videos.** They differ in what they forget.
+- **Forgetting is real:** on COCO's general photos `full` falls from 0.568 to 0.236. Freezing the
+  backbone helps a little (0.321), mixing the weights helps more (0.378) and costs nothing on gym
+  videos. `mixed` is still clearly below the pretrained model on general photos.
+- **Pseudo-labels are needed:** `labels_only` has the same gym PCK but collapses on COCO (0.021)
+  and counts 0 of the 2 squats in the real squat clip. Its gym OKS mAP is the highest (0.732)
+  only because it no longer detects the unlabelled bystanders, so that metric misleads here.
+- **Speed is unchanged** (same architecture): about 46 FPS on an Apple M4 CPU without display.
+
+Limits: one training run per variant, so small differences between fine-tuned models mean
+nothing; train and test videos come from the same dataset, so the gain on other cameras may
+differ; and on the two real clips the pretrained and mixed models give identical verdicts, so a
+better rep count or better form feedback is **not shown** yet.
 
 ## Development
 
@@ -400,7 +441,7 @@ configs/formguard.yaml     all live-pipeline thresholds
 configs/datasets.yaml      dataset paths, label maps, split settings
 configs/gym_pose.yaml      Ultralytics dataset config for pose fine-tuning
 configs/gym_pose_labels_only.yaml  the same set without pseudo-labels (ablation)
-configs/pose_finetune.yaml fine-tuning settings (full / frozen / labels_only variants)
+configs/pose_finetune.yaml fine-tuning settings (full / frozen / labels_only variants, mixing)
 configs/coco_pose_val.yaml COCO val2017 keypoints (general-pose regression check)
 src/formguard/
   config.py                typed, strict YAML config loading
@@ -418,8 +459,8 @@ src/formguard/
   coach.py                 voice coach: what to say, and when
   speech.py                text-to-speech on a background thread (macOS / Windows / Linux)
   video.py                 threaded webcam reader, video file reader
-  pose_finetune.py         fine-tuning config -> Ultralytics training arguments
-  pose_eval.py             PCK, detection rate and feature-error metrics
+  pose_finetune.py         fine-tuning config -> Ultralytics training arguments, weight mixing
+  pose_eval.py             PCK, detection rate, feature errors, confidence intervals over videos
   data/
     samples.py             common rep-sample format, resampling to 64 frames
     keypoint_maps.py       MediaPipe-33 / Penn-13 -> COCO-17

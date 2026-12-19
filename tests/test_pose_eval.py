@@ -3,24 +3,40 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 import yaml
+from datafakes import write_jpg
 from synth import SquatSpec, default_conf, detection, pose_at
 
 from formguard.config import ConfigError
-from formguard.data.yolo_pose import PoseLabel
+from formguard.data.yolo_pose import (
+    ManifestRow,
+    PoseLabel,
+    format_label,
+    write_labels,
+    write_manifest,
+)
 from formguard.keypoints import KP, NUM_KEYPOINTS
 from formguard.pose import Detection
 from formguard.pose_eval import (
     LabelledPerson,
     PoseEvaluation,
+    evaluate_split,
     feature_errors,
     match_detections,
     normalised_errors,
+    paired_bootstrap,
     person_from_label,
 )
-from formguard.pose_finetune import load_finetune_config, pick_device, resolved_dataset_yaml
+from formguard.pose_finetune import (
+    choose_share,
+    load_finetune_config,
+    mix_weights,
+    pick_device,
+    resolved_dataset_yaml,
+)
 
 
 def _person(kp: np.ndarray) -> LabelledPerson:
@@ -121,3 +137,48 @@ def test_pick_device(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     assert pick_device("auto") == "cpu"
+
+
+def test_paired_bootstrap_resamples_videos() -> None:
+    base = {str(v): [50, 100] for v in range(20)}
+    better = {str(v): [70 if v % 2 else 60, 100] for v in range(20)}
+    diff, low, high = paired_bootstrap(base, better)
+    assert diff == pytest.approx(0.15) and 0.10 < low < diff < high < 0.20
+    assert paired_bootstrap(base, base) == (0.0, 0.0, 0.0)
+    with pytest.raises(ValueError):  # different videos cannot be compared
+        paired_bootstrap(base, {"other": [1, 2]})
+
+
+def test_evaluate_split_reads_groups_and_videos(tmp_path: Path) -> None:
+    kp = pose_at(SquatSpec(), 0.0)
+    person = _person(kp)
+    rows = []
+    for name, video in (("a", "v1"), ("b", "v1"), ("c", "v2")):
+        image = tmp_path / "images" / "test" / f"{name}.jpg"
+        write_jpg(image)
+        h, w = cv2.imread(str(image)).shape[:2]
+        line = format_label(person.box, kp, np.full(NUM_KEYPOINTS, 2), w, h)
+        write_labels(tmp_path / "labels" / "test" / f"{name}.txt", [line])
+        rows.append(ManifestRow(f"images/test/{name}.jpg", "test", "penn", "squat", video))
+    write_manifest(tmp_path / "manifest.csv", rows)
+    data = tmp_path / "d.yaml"
+    data.write_text(yaml.safe_dump({"path": str(tmp_path), "test": "images/test"}))
+    summary, ms = evaluate_split(lambda frame: [detection(kp)], data, "test", "x", 0.5)
+    assert summary["penn/squat"]["pck@0.1"] == 1.0 and ms >= 0
+    per_video = summary["all"]["pck@0.1_per_video"]
+    assert {v: n[1] for v, n in per_video.items()} == {"v1": 34, "v2": 17}
+
+
+def test_mix_weights_and_choice_of_share() -> None:
+    import torch
+
+    base = {"w": torch.zeros(2), "steps": torch.tensor(1)}
+    tuned = {"w": torch.ones(2), "steps": torch.tensor(9)}
+    mixed = mix_weights(base, tuned, 0.7)
+    assert mixed["w"].tolist() == pytest.approx([0.7, 0.7]) and int(mixed["steps"]) == 9
+    with pytest.raises(ValueError):
+        mix_weights(base, {"w": torch.ones(2)}, 0.5)
+
+    val = {0.3: 0.85, 0.5: 0.895, 0.7: 0.91}
+    assert choose_share(val, tuned_pck=0.90, max_loss=0.01) == 0.5  # smallest that is good enough
+    assert choose_share({0.3: 0.5}, tuned_pck=0.90, max_loss=0.01) == 1.0
