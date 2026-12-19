@@ -5,6 +5,7 @@
     uv run python scripts/train_pose.py --variant full  # one variant
     uv run python scripts/train_pose.py --variant full --resume   # continue an interrupted run
     uv run python scripts/train_pose.py --variant all --batch 16  # if the GPU runs out of memory
+    uv run python scripts/train_pose.py --variant all --workers 0 # Windows "paging file too small"
 
 Variants and hyperparameters are in configs/pose_finetune.yaml (`device: auto` picks an NVIDIA
 GPU, then the Apple GPU, then the CPU). Ultralytics writes each run (weights, curves, plots) to
@@ -43,6 +44,8 @@ def train_variant(cfg: FinetuneConfig, variant: str, args: argparse.Namespace) -
         train_args["epochs"] = args.epochs
     if args.batch:
         train_args["batch"] = args.batch
+    if args.workers is not None:
+        train_args["workers"] = args.workers
     train_args["fraction"] = args.fraction
 
     run_dir = Path(train_args["project"]) / variant
@@ -77,6 +80,7 @@ def main() -> None:
     parser.add_argument("--variant", required=True, help="a variant name from the config, or 'all'")
     parser.add_argument("--epochs", type=int, help="override the variant's epochs (quick tests)")
     parser.add_argument("--batch", type=int, help="override the batch size (GPU memory)")
+    parser.add_argument("--workers", type=int, help="override the data-loading processes (RAM)")
     parser.add_argument("--fraction", type=float, default=1.0, help="use part of the train set")
     parser.add_argument("--device", help="override the device (auto, 0, mps, cpu)")
     parser.add_argument(

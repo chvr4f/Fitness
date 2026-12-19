@@ -85,6 +85,8 @@ def make_penn_raw(raw: Path, n_frames: int = 12) -> None:
             penn[:, penn_idx] = coco[:, coco_idx]
     visibility = np.ones((n_frames, 13), dtype=np.int32)
     visibility[:, PENN13_TO_COCO17[KP.R_ANKLE]] = 0  # right ankle annotated but occluded
+    visibility[:, PENN13_TO_COCO17[KP.R_WRIST]] = 0  # right wrist invisible, no position:
+    penn[:, PENN13_TO_COCO17[KP.R_WRIST]] = 0.75  # Penn stores a filler next to the corner
     bbox = np.tile([300.0, 200.0, 600.0, 700.0], (n_frames, 1))
     for vid, action, train in (
         ("0001", "squat", 1),

@@ -303,9 +303,10 @@ uv run python scripts/eval_pose.py --coco configs/coco_pose_val.yaml \
 
 ### Training on a Windows PC with an NVIDIA GPU
 
-Fine-tuning takes about 4 min per epoch on a fanless MacBook Air (and makes it hot); a PC with an
-NVIDIA GPU (8 GB+) is much faster. On Windows, `uv sync` installs PyTorch's CUDA build by itself
-(see `[tool.uv.sources]` in `pyproject.toml`). In PowerShell:
+Fine-tuning takes about 4 min per epoch on a fanless MacBook Air (and makes it hot). A PC with an
+NVIDIA GPU is faster: a laptop RTX 3050 with 4 GB took about 2.4 min per epoch, 70 min per
+variant. On Windows, `uv sync` installs PyTorch's CUDA build by itself (see `[tool.uv.sources]`
+in `pyproject.toml`). In PowerShell:
 
 ```powershell
 # 0. Update the NVIDIA driver (NVIDIA App): PyTorch's CUDA 13.2 build needs a recent one.
@@ -322,7 +323,9 @@ Expand-Archive path\to\formguard_pose_data.zip -DestinationPath .
 # 3. Check the GPU is used: should print True and the GPU's name
 uv run python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 
-# 4. Train the three variants (add --batch 16 if it says CUDA out of memory)
+# 4. Train the three variants
+#    "CUDA out of memory": add --batch 8 (4 GB GPU) or --batch 16 (8 GB)
+#    "The paging file is too small": add --workers 0
 uv run python scripts/train_pose.py --variant all
 
 # 5. Zip the results for the Mac
@@ -334,21 +337,28 @@ The data zip is made on the Mac, after `prepare_pose_data.py`, with
 Back on the Mac, `unzip -o formguard_results.zip` in the project folder, then run the evaluation.
 
 **Pseudo-labels.** Penn Action labels 13 body joints of one person per frame: no face points,
-and no bystanders or spotters. Ultralytics trains a keypoint's confidence towards "labelled or
-not" and every unlabelled person towards "background", so training on those labels as they are
-teaches the model that faces have no keypoints and that bystanders are not people. Before
-training, `prepare_pose_data.py` therefore runs the pretrained model on the **train and val**
-images, fills unlabelled face points where its confidence is ≥ 0.5, and adds confident people
+no position for many hidden joints, and no bystanders or spotters. Ultralytics trains a
+keypoint's confidence towards "labelled or not" and every unlabelled person towards
+"background", so training on those labels as they are teaches the model that faces have no
+keypoints and that bystanders are not people. Before training, `prepare_pose_data.py` therefore
+runs the pretrained model on the **train and val** images, fills unlabelled keypoints (face
+points and hidden joints) where its confidence is ≥ 0.5, and adds confident people
 that overlap no labelled person (`pseudo_labels` in `configs/datasets.yaml`). Existing labels
 never change, and the **test split is never pseudo-labelled**: every score below is against the
 real Penn labels. The `labels_only` variant measures what the pseudo-labels change.
 
 **Penn joint order.** Penn Action's README gives no joint order, and the usual reading (left
-before right) is wrong for this data: on Penn's squat and push-up test frames the pretrained
-COCO model agreed with the labels at a median PCK@0.1 of 0.08 (squat) and 0.42 (push-up) read
-that way, and 0.67 for both with right before left. Front, side **and back** views all agree,
+before right) is wrong for this data: on Penn's test videos the pretrained COCO model agrees
+with the labels at a median PCK@0.1 of 0.21 (squat) and 0.50 (push-up) read that way, and 0.90
+and 0.80 with right before left. Front, side **and back** views all agree,
 so it is the index order, not a viewer-centred left/right. `PENN13_TO_COCO17` uses right-first;
 training on the swapped labels would have taught the model to confuse the two sides.
+
+**Penn placeholder joints.** For most joints marked invisible, Penn stores a filler position
+next to the image's top-left corner, such as (0.75, 0.75), instead of no position: 20% of the
+joints in the training videos and 24% in the test videos. Read as real positions they are wrong
+training targets and impossible test targets (no model can score above about 0.75). The
+converter leaves them unlabelled; the other hidden joints have real positions and are kept.
 
 Training settings are in [`configs/pose_finetune.yaml`](configs/pose_finetune.yaml). Each run
 saves its best checkpoint as `models/formguard-pose-<variant>.pt` and its training curve as

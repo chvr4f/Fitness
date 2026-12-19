@@ -38,9 +38,10 @@ MEDIAPIPE33_TO_COCO17: tuple[int, ...] = (
 #:
 #: Penn's joint order is head, then RIGHT before LEFT for every pair (index 1 = right shoulder,
 #: 2 = left shoulder, ...). This was measured, not taken from the dataset (its README gives no
-#: joint order): on Penn's squat/push-up test frames, the pretrained COCO model agrees with the
-#: labels at PCK@0.1 0.67 with this order and 0.08-0.42 with left-first, and the same holds
-#: for front, side and *back* views, so it is the index order, not a viewer-centred left/right.
+#: joint order): on Penn's squat/push-up test videos, the pretrained COCO model agrees with the
+#: labels at a median PCK@0.1 of 0.90/0.80 with this order and 0.21/0.50 with left-first, and
+#: the same holds for front, side and *back* views, so it is the index order, not a
+#: viewer-centred left/right.
 PENN13_TO_COCO17: tuple[int, ...] = (
     -1,  # nose
     -1,  # left eye

@@ -7,8 +7,9 @@ Layout after extracting ``Penn_Action.tar.gz``::
 
 Frames of the configured actions become YOLO-pose images. Penn's own train/test split is kept
 (validation videos are drawn from its training videos), so no video is in two splits. Face
-points (absent in Penn) are left unlabelled; joints annotated but marked invisible get COCO
-visibility 1.
+points (absent in Penn) are left unlabelled. Joints marked invisible are of two kinds: some have
+a real (occluded) position and get COCO visibility 1; most only have a placeholder next to the
+image's top-left corner and are left unlabelled (see ``placeholder_joints``).
 """
 
 from __future__ import annotations
@@ -29,6 +30,11 @@ from formguard.data.yolo_pose import ManifestRow, box_from_keypoints, format_lab
 
 FloatArray = NDArray[np.float64]
 DATASET = "penn_action"
+
+#: Invisible joints without a position are stored as MATLAB's (1, 1), scaled with the frame: in
+#: the squat and push-up videos always x == y <= 1.5 px, while every invisible joint with a real
+#: position is more than 20 px from the corner. Any limit in between separates them.
+PLACEHOLDER_MAX_PX = 5.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,11 @@ def discover(raw_dir: Path, cfg: PennActionConfig) -> tuple[list[PennVideo], Rep
     return videos, report
 
 
+def placeholder_joints(xy: FloatArray, visible: FloatArray) -> NDArray[np.bool_]:
+    """Invisible joints whose coordinates are a filler near (0, 0), not a position."""
+    return (visible <= 0) & (np.max(xy, axis=-1) <= PLACEHOLDER_MAX_PX)
+
+
 def coco_visibility(
     xy: FloatArray, visible: FloatArray, width: int, height: int
 ) -> NDArray[np.int64]:
@@ -96,6 +107,7 @@ def _frame_annotation(
     height, width = int(label["dimensions"][0]), int(label["dimensions"][1])
     xy13 = np.stack([np.atleast_2d(label["x"])[i], np.atleast_2d(label["y"])[i]], axis=1)
     vis13 = np.atleast_2d(label["visibility"])[i].astype(np.float64)
+    xy13 = np.where(placeholder_joints(xy13, vis13)[:, None], np.nan, xy13.astype(np.float64))
     xy17, visible17 = remap(xy13, vis13, PENN13_TO_COCO17)  # face points: NaN (unlabelled)
     bboxes = np.atleast_2d(label.get("bbox", np.zeros((0, 4))))
     box = bboxes[i].astype(np.float64) if i < len(bboxes) else None

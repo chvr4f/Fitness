@@ -56,14 +56,16 @@ penn_action:
 
 # Gaps in the pose fine-tuning labels, filled with the pretrained model's predictions on the
 # train and val splits (never test: it is scored against the real labels only).
-# Penn Action labels no face points and only the athlete; trained as-is, the model would learn
-# that faces have no keypoints and that bystanders are background. Existing labels never change.
+# Penn Action labels no face points, gives no position for many hidden joints and labels only the
+# athlete; trained as-is, the model would learn that faces and hidden joints have no keypoints and
+# that bystanders are background. Existing labels never change.
 pseudo_labels:
   enabled: true                         # --no-pseudo-labels turns it off (ablation)
   model: models/yolo26n-pose.pt         # the pretrained model the fine-tuning starts from
   device: mps                           # cpu | mps | cuda:0
   imgsz: 640
-  keypoints: [0, 1, 2, 3, 4]            # filled where unlabelled: nose, eyes, ears
+  # COCO keypoints filled where unlabelled: all 17 (the face, and body joints without a position)
+  keypoints: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
   min_kpt_conf: 0.5                     # a predicted keypoint becomes a label at this confidence
   match_iou: 0.5                        # detection <-> labelled person: same person
   min_person_conf: 0.5                  # an unlabelled detected person is added at this confidence

@@ -174,6 +174,7 @@ def test_penn_action_to_yolo(ds: DatasetsConfig) -> None:
     (label,) = read_labels(next((out / "labels" / "train").glob("*.txt")))
     assert label.keypoints[KP.NOSE].tolist() == [0.0, 0.0, 0.0]  # no face points in Penn
     assert label.keypoints[KP.R_ANKLE, 2] == 1  # annotated but occluded
+    assert label.keypoints[KP.R_WRIST].tolist() == [0.0, 0.0, 0.0]  # placeholder, not a position
     assert label.keypoints[KP.L_KNEE, 2] == 2
     assert (out / "images" / "train" / "penn_0001_000001.jpg").exists()
 
