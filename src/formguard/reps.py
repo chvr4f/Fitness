@@ -197,7 +197,11 @@ class RepCounter(Generic[F]):
 
     @property
     def calibration_fraction(self) -> float:
-        return len(self._calib) / self._calib_cfg.frames
+        """Share of the rest-pose frames collected. It reaches 1 only once calibrated: an athlete
+        who keeps moving fills the window without ever holding still."""
+        if self.calibrated:
+            return 1.0
+        return min(len(self._calib), self._calib_cfg.frames - 1) / self._calib_cfg.frames
 
     def calibrate(self, reference: F) -> None:
         """Set the rest pose directly (offline use, where it is estimated from a whole video).
@@ -206,6 +210,13 @@ class RepCounter(Generic[F]):
         """
         self.rest = reference
         self._abort()
+
+    def interrupt(self) -> None:
+        """The video stopped for a while (pause): drop a rep in progress, keep the rest pose."""
+        self._calib.clear()
+        self.last_progress = NAN
+        if self.calibrated:
+            self._abort()
 
     def progress(self, signal: float) -> float:
         if self.rest is None or not math.isfinite(signal):

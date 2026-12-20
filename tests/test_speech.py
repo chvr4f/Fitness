@@ -41,9 +41,9 @@ def wait_for(predicate: Callable[[], bool], timeout: float = 2.0) -> bool:
 def test_queue_says_most_important_first_then_oldest() -> None:
     q = CueQueue(max_delay_s=1.0)
     q.push(cue(CueKind.START, "start"), 0.0)
+    q.push(cue(CueKind.TO_GO, "to go"), 0.0)
     q.push(cue(CueKind.SUMMARY, "summary"), 0.0)
-    q.push(cue(CueKind.READY, "ready"), 0.0)
-    assert [q.pop(0.1).text for _ in range(3)] == ["summary", "ready", "start"]  # type: ignore[union-attr]
+    assert [q.pop(0.1).text for _ in range(3)] == ["summary", "start", "to go"]  # type: ignore[union-attr]
     assert q.pop(0.1) is None
 
 
@@ -138,21 +138,22 @@ def test_speaker_says_cues_in_the_background() -> None:
     speaker = Speaker(engine, max_delay_s=1.0)
     try:
         speaker.say(cue(CueKind.START, "push-ups"))
-        speaker.say(cue(CueKind.READY, "ready"))
+        speaker.say(cue(CueKind.SUMMARY, "set done"))
         assert wait_for(lambda: len(engine.spoken) == 2)
-        assert set(engine.spoken) == {"push-ups", "ready"}
+        assert set(engine.spoken) == {"push-ups", "set done"}
     finally:
         speaker.close()
 
 
-def test_rep_count_interrupts_a_longer_cue() -> None:
+@pytest.mark.parametrize("kind", [CueKind.REP, CueKind.READY])
+def test_rep_count_and_go_interrupt_a_longer_cue(kind: CueKind) -> None:
     engine = FakeEngine(block=True)
     speaker = Speaker(engine, max_delay_s=1.0)
     try:
         speaker.say(cue(CueKind.START, "a long announcement"))
         assert wait_for(lambda: engine.spoken == ["a long announcement"])
-        speaker.say(cue(CueKind.REP, "1."))
-        assert wait_for(lambda: engine.spoken == ["a long announcement", "1."])
+        speaker.say(cue(kind, "now"))
+        assert wait_for(lambda: engine.spoken == ["a long announcement", "now"])
         assert engine.stops >= 1
     finally:
         speaker.close()

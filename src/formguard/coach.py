@@ -9,7 +9,8 @@ What it says (all wording in ``configs/formguard.yaml``, section ``coach``):
 * the rep count as each rep finishes, with the most important correction for that rep
   ("3. Go lower."), or praise after a fixed fault or a streak of good reps;
 * a short cue when a fault lasts during a rep ("Hips up");
-* a summary when the set ends (no rep for ``set_end_s``).
+* a summary when the set ends (no rep for ``set_end_s``);
+* with a rep goal: "Goal reached!", or how many reps are left when the athlete rests before it.
 
 It does not nag: a setup problem must last ``setup_delay_s`` before it is mentioned, the same
 cue is not repeated within ``repeat_s``, and there is at most one live cue per rep.
@@ -22,7 +23,7 @@ front ends (the web app) can speak or show them too. Coaching cues only, not med
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -58,6 +59,7 @@ class CueKind(StrEnum):
     READY = "ready"  # calibrated: start exercising
     REP = "rep"  # rep count, with a correction or praise
     LIVE = "live"  # correction during a rep
+    TO_GO = "to_go"  # resting before the rep goal: reps left
     SUMMARY = "summary"  # end of set
 
 
@@ -65,6 +67,7 @@ class CueKind(StrEnum):
 PRIORITY: Mapping[CueKind, int] = {
     CueKind.SETUP: 1,
     CueKind.START: 2,
+    CueKind.TO_GO: 2,
     CueKind.READY: 3,
     CueKind.SUMMARY: 3,
     CueKind.LIVE: 4,
@@ -86,8 +89,9 @@ class Cue:
 
     @property
     def interrupts(self) -> bool:
-        """A rep count cuts off whatever is being said: the count must be on time."""
-        return self.kind is CueKind.REP
+        """A rep count cuts off whatever is being said: the count must be on time. So does "Go!",
+        because the setup talk before it is no longer needed."""
+        return self.kind in (CueKind.REP, CueKind.READY)
 
 
 def exercise_phrases(phrases: CoachPhrases, exercise: Exercise[Any]) -> Mapping[str, str]:
@@ -113,10 +117,14 @@ def rep_words(n: int) -> str:
 
 
 class Coach:
-    """Decides what to say, frame by frame. Call :meth:`update` once per pipeline result."""
+    """Decides what to say, frame by frame. Call :meth:`update` once per pipeline result.
 
-    def __init__(self, cfg: CoachConfig, exercise: Exercise[Any]) -> None:
+    ``goal`` is an optional number of reps for the session.
+    """
+
+    def __init__(self, cfg: CoachConfig, exercise: Exercise[Any], goal: int | None = None) -> None:
         self._cfg = cfg
+        self._goal = goal
         self.set_exercise(exercise)
 
     def set_exercise(self, exercise: Exercise[Any]) -> None:
@@ -138,6 +146,7 @@ class Coach:
         self._live_said_this_rep = False
         self._set_start = 0  # index of the current set's first rep in the session
         self._last_rep_t = math.nan
+        self._said_to_go = False  # since the last rep
         self._previous_fault: FormLabel | None = None
         self._good_streak = 0
 
@@ -172,6 +181,7 @@ class Coach:
     def _rep_cue(self, rep: RepResult, count: int, t: float) -> Cue:
         cfg, phrases = self._cfg, self._cfg.phrases
         self._last_rep_t = t
+        self._said_to_go = False
         self._live_said_this_rep = False
         self._warning_since.clear()
         parts = [f"{count}."]
@@ -187,6 +197,8 @@ class Coach:
             if self._take(f"fault.{fault.value}", t):
                 parts.append(self._phrases[fault.value])
         self._previous_fault = fault
+        if count == self._goal:
+            parts = [f"{count}.", phrases.goal_reached]
         return Cue(CueKind.REP, " ".join(parts), t)
 
     def _live_cue(self, result: FrameResult, t: float) -> Cue | None:
@@ -256,12 +268,23 @@ class Coach:
         reps = session.results[self._set_start :]
         if not reps or result.phase in ACTIVE_PHASES:
             return None
-        if t - self._last_rep_t < self._cfg.set_end_s:
+        rested = t - self._last_rep_t
+        if rested < self._cfg.set_end_s:
             return None
+        left = max(0, (self._goal or 0) - session.rep_count)
+        if left and rested < self._cfg.goal_set_end_s:
+            if self._said_to_go:
+                return None
+            self._said_to_go = True
+            text = self._cfg.phrases.to_go.format(reps=rep_words(left))
+            return Cue(CueKind.TO_GO, text, t)
         self._set_start = session.rep_count
+        return Cue(CueKind.SUMMARY, self.set_summary(reps), t)
+
+    def set_summary(self, reps: Sequence[RepResult]) -> str:
+        """The sentence that ends a set of at least one rep."""
         score = sum(r.score for r in reps) / len(reps)
-        text = self._cfg.phrases.set_done.format(reps=rep_words(len(reps)), score=round(score))
-        return Cue(CueKind.SUMMARY, text, t)
+        return self._cfg.phrases.set_done.format(reps=rep_words(len(reps)), score=round(score))
 
     # ------------------------------------------------------------------ helpers
 

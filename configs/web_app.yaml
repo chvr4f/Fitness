@@ -1,0 +1,58 @@
+# Web app (scripts/run_app.py): the server and the texts of the page.
+# Counting, form rules, scores and the spoken phrases are in configs/formguard.yaml.
+
+port: 8000                              # http://localhost:8000, reachable from this computer only
+
+frames:
+  jpeg_quality: 0.95                    # pictures sent from the page to the pose model. Measured:
+                                        # 0.8 triples the noise of the push-up measurements
+  in_flight: 2                          # sent ahead while the model works on the previous one
+  max_bytes: 2000000                    # larger messages are refused
+
+goals: [5, 10, 15, 20]                  # rep goals offered on the first screen (besides "no goal")
+finish_delay_s: 2.5                     # rest after the goal is reached before the summary opens
+
+# `checks` are shown on the "Get ready" screen, `tips` in the summary for the most common mistake.
+exercises:
+  pushup:
+    title: Push-ups
+    unit: push-up
+    camera: Camera on the floor, 2 m to your side
+    checks:
+      body: {label: Whole body in the picture, help: "Step back until I can see you from head to feet"}
+      view: {label: Side-on to the camera, help: Turn sideways to the camera}
+      still: {label: Hold the top position, help: "Straighten your arms and hold still"}
+    tips:
+      insufficient_depth:
+        title: Go lower
+        text: Bend your arms until your chest is just above the floor, then push back up.
+      hip_sag:
+        title: Keep your hips up
+        text: Squeeze your stomach and glutes so that your body stays straight from shoulders to feet.
+      hip_pike:
+        title: Lower your hips
+        text: Bring your hips down until your body is one straight line from shoulders to feet.
+      incomplete_lockout:
+        title: Straighten your arms
+        text: Push all the way up until your arms are straight before you start the next one.
+  squat:
+    title: Squats
+    unit: squat
+    camera: Camera at hip height, 3 m away
+    checks:
+      body: {label: Whole body in the picture, help: "Step back until I can see you from head to feet"}
+      view: {label: Side-on or facing the camera, help: Stand side-on or face the camera}
+      still: {label: Stand tall, help: Stand tall and hold still}
+    tips:
+      insufficient_depth:
+        title: Go deeper
+        text: Sit down until your hips are level with your knees, then stand back up.
+      excessive_forward_lean:
+        title: Keep your chest up
+        text: Look straight ahead and push your hips down between your heels, not only backwards.
+      knee_valgus:
+        title: Push your knees out
+        text: Keep your knees above your toes the whole way. Do not let them fall towards each other.
+      heel_lift:
+        title: Keep your heels down
+        text: Keep your weight on the middle of your feet, so that your heels stay on the floor.

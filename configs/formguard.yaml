@@ -159,6 +159,8 @@ coach:
   repeat_s: 8.0                         # the same cue is not repeated within this time
   live_min_s: 0.6                       # a live warning must last this long to be spoken mid-rep
   set_end_s: 8.0                        # this long without a rep ends the set: spoken summary
+  goal_set_end_s: 25.0                  # ...or this long while a rep goal (web app) is not reached:
+                                        # after set_end_s the coach says how many reps are left
   praise_streak: 3                      # "great form" after this many good reps in a row (0 = off)
   phrases:
     no_person: Step into the camera view
@@ -168,6 +170,8 @@ coach:
     better: Better!
     great_form: Great form!
     set_done: Set done. {reps}, average score {score}.
+    goal_reached: Goal reached!
+    to_go: "{reps} to go"
     exercises:
       squat:
         start: Squats. Stand side-on or facing the camera, with your whole body in view.

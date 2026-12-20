@@ -26,9 +26,11 @@ FPS = 30.0
 Stream = list[tuple[float, list[Detection]]]
 
 
-def run_coach(cfg: FormGuardConfig, stream: Stream, exercise: str = "pushup") -> list[Cue]:
+def run_coach(
+    cfg: FormGuardConfig, stream: Stream, exercise: str = "pushup", goal: int | None = None
+) -> list[Cue]:
     pipeline = FormGuardPipeline(cfg, exercise=exercise)
-    coach = Coach(cfg.coach, pipeline.exercise)
+    coach = Coach(cfg.coach, pipeline.exercise, goal)
     cues: list[Cue] = []
     for t, detections in stream:
         cues += coach.update(pipeline.process_detections(detections, t), pipeline.session)
@@ -86,6 +88,35 @@ def test_lasting_fault_gets_a_live_cue_and_is_not_repeated_after_the_rep(
     hips_up = phrase(cfg, "pushup", "hip_sag")
     assert texts(cues, CueKind.LIVE) == [hips_up]
     assert texts(cues, CueKind.REP) == ["1."]  # already said during the rep
+
+
+def test_not_ready_while_still_moving(cfg: FormGuardConfig) -> None:
+    moving = [
+        (i / FPS, [detection(pushup_at(PushupSpec(), 0.5 + 0.5 * np.sin(i / 5)))])
+        for i in range(120)
+    ]
+    cues = run_coach(cfg, moving)
+    assert not texts(cues, CueKind.READY)
+    assert texts(cues, CueKind.SETUP) == [phrase(cfg, "pushup", "get_in_position")]
+
+
+def test_rep_goal(cfg: FormGuardConfig) -> None:
+    phrases, top = cfg.coach.phrases, [detection(pushup_at(PushupSpec(), 0.0))]
+    set_of_two = pushup_session(PushupSpec(), reps=2)
+    cues = run_coach(cfg, then(set_of_two, hold(top, cfg.coach.set_end_s + 1.0)), goal=2)
+    assert texts(cues, CueKind.REP) == ["1.", f"2. {phrases.goal_reached}"]
+    assert texts(cues, CueKind.SUMMARY) == ["Set done. 2 reps, average score 100."]
+
+    # Resting before the goal: one reminder, and the set ends only after a longer rest.
+    cues = run_coach(cfg, then(set_of_two, hold(top, cfg.coach.goal_set_end_s + 1.0)), goal=5)
+    assert texts(cues, CueKind.TO_GO) == ["3 reps to go"]
+    assert texts(cues, CueKind.SUMMARY) == ["Set done. 2 reps, average score 100."]
+    to_go, summary = (
+        next(c for c in cues if c.kind is k) for k in (CueKind.TO_GO, CueKind.SUMMARY)
+    )
+    assert summary.t - to_go.t == pytest.approx(
+        cfg.coach.goal_set_end_s - cfg.coach.set_end_s, abs=0.1
+    )
 
 
 def test_setup_guidance(cfg: FormGuardConfig) -> None:
@@ -153,5 +184,5 @@ def test_rep_count_wins_over_everything(cfg: FormGuardConfig) -> None:
     cues = [Cue(kind, "x", 0.0) for kind in CueKind]
     top = max(cues, key=lambda c: c.priority)
     assert top.kind is CueKind.REP and top.interrupts
-    assert not any(c.interrupts for c in cues if c.kind is not CueKind.REP)
+    assert {c.kind for c in cues if c.interrupts} == {CueKind.REP, CueKind.READY}
     assert np.isfinite(top.t)

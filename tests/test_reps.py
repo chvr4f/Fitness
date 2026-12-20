@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
+
 import pytest
-from synth import SquatSpec, squat_session
+from synth import SquatSpec, detection, pose_at, squat_session
 
 from formguard.config import FormGuardConfig
 from formguard.pipeline import FormGuardPipeline
@@ -69,3 +71,37 @@ def test_short_tracking_loss_keeps_the_rep(cfg: FormGuardConfig) -> None:
     gap = range(45 + 30, 45 + 30 + 5)  # 5 missing frames mid-rep
     stream = [(t, [] if i in gap else d) for i, (t, d) in enumerate(stream)]
     assert run(cfg, stream).counter.count == 1
+
+
+def test_calibration_is_complete_only_after_holding_still(cfg: FormGuardConfig) -> None:
+    """An athlete who keeps moving fills the calibration window, which must not look finished."""
+    pipeline = FormGuardPipeline(cfg, exercise="squat")
+    for i in range(90):
+        depth = 0.5 + 0.5 * math.sin(i / 5)
+        moving = [detection(pose_at(SquatSpec(), depth))]
+        assert pipeline.process_detections(moving, i / 30).calibration < 1.0
+    still = [detection(pose_at(SquatSpec(), 0.0))]
+    results = [pipeline.process_detections(still, 3.0 + i / 30) for i in range(45)]
+    assert pipeline.counter.calibrated and results[-1].calibration == 1.0
+
+
+def test_interrupt_drops_the_rep_but_keeps_the_calibration(cfg: FormGuardConfig) -> None:
+    stream = squat_session(SquatSpec(), reps=2)
+    middle = next(
+        i for i, (t, _) in enumerate(stream) if t > 1.5 + 2.8 + 0.8
+    )  # lead-in, first rep with its rest, then on the way down
+    pipeline = run(cfg, stream[:middle])
+    assert pipeline.counter.in_rep and pipeline.counter.count == 1
+    pipeline.interrupt()
+    assert pipeline.counter.calibrated and not pipeline.counter.in_rep
+    for t, detections in stream[middle:]:
+        pipeline.process_detections(detections, t)
+    assert pipeline.session.rep_count == 1  # the interrupted rep is not counted
+
+
+def test_interrupt_while_calibrating_starts_calibration_again(cfg: FormGuardConfig) -> None:
+    pipeline = run(cfg, squat_session(SquatSpec(), reps=0, lead_s=0.2))
+    assert 0 < pipeline.counter.calibration_fraction < 1
+    pipeline.interrupt()
+    assert pipeline.counter.calibration_fraction == 0
+    assert pipeline.counter.phase is Phase.CALIBRATING

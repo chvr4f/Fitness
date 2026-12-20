@@ -58,6 +58,15 @@ class FeatureExtractorLike(Protocol[F_co]):
 
 
 @dataclass(frozen=True)
+class Highlight:
+    """Which parts of the skeleton stand out in one frame."""
+
+    bad: frozenset[str]  # segment groups with a fault right now
+    good: frozenset[str]  # segment groups that have reached the target depth
+    bad_joints: frozenset[int]
+
+
+@dataclass(frozen=True)
 class SkeletonStyle:
     """How the overlay colours the skeleton's segment groups (see ``keypoints.SKELETON``)."""
 
@@ -65,6 +74,12 @@ class SkeletonStyle:
     depth: frozenset[str]  # drawn green once the depth target is reached during a rep
     warnings: Mapping[FormLabel, frozenset[str]]  # drawn red while that live warning is on
     warning_joints: Mapping[FormLabel, tuple[KP, ...]] = field(default_factory=dict)
+
+    def highlight(self, live: LiveStatus, in_rep: bool) -> Highlight:
+        bad = {g for label in live.warnings for g in self.warnings.get(label, ())}
+        joints = {int(j) for label in live.warnings for j in self.warning_joints.get(label, ())}
+        good = self.depth - bad if in_rep and live.depth_reached else frozenset()
+        return Highlight(frozenset(bad), frozenset(good), frozenset(joints))
 
 
 class Exercise(ABC, Generic[F]):

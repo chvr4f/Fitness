@@ -49,6 +49,14 @@ def _check_views(views: tuple[str, ...], name: str) -> None:
     _require(not bad, f"{name}: unknown view(s) {bad}, expected {VIEW_NAMES}")
 
 
+def _check_template(text: str, name: str, **values: object) -> None:
+    try:
+        text.format(**values)
+    except (KeyError, IndexError, ValueError) as exc:
+        allowed = ", ".join(f"{{{key}}}" for key in values)
+        raise ConfigError(f"{name} may only use {allowed}: {exc}") from exc
+
+
 @dataclass(frozen=True)
 class PoseConfig:
     model: str
@@ -341,16 +349,15 @@ class CoachPhrases:
     better: str
     great_form: str
     set_done: str  # {reps} and {score} are filled in
+    goal_reached: str
+    to_go: str  # said when the athlete rests before the rep goal; {reps} is filled in
     exercises: dict[str, dict[str, str]]
 
     def __post_init__(self) -> None:
         missing = [e for e in EXERCISE_NAMES if e not in self.exercises]
         _require(not missing, f"coach.phrases.exercises: missing exercise(s) {missing}")
-        try:
-            self.set_done.format(reps="3 reps", score=90)
-        except (KeyError, IndexError, ValueError) as exc:
-            msg = f"coach.phrases.set_done may only use {{reps}} and {{score}}: {exc}"
-            raise ConfigError(msg) from exc
+        _check_template(self.set_done, "coach.phrases.set_done", reps="3 reps", score=90)
+        _check_template(self.to_go, "coach.phrases.to_go", reps="3 reps")
 
 
 @dataclass(frozen=True)
@@ -363,12 +370,14 @@ class CoachConfig:
     repeat_s: float  # the same cue is not repeated within this time
     live_min_s: float  # a warning must last this long to be spoken during a rep
     set_end_s: float  # this long without a rep ends the set (spoken summary)
+    goal_set_end_s: float  # ...or this long while a rep goal is not reached yet
     praise_streak: int  # "great form" after this many good reps in a row (0 = never)
     phrases: CoachPhrases
 
     def __post_init__(self) -> None:
         for name in ("setup_delay_s", "repeat_s", "live_min_s", "set_end_s"):
             _check_positive(getattr(self, name), f"coach.{name}")
+        _require(self.goal_set_end_s >= self.set_end_s, "coach.goal_set_end_s must be >= set_end_s")
         _require(self.praise_streak >= 0, "coach.praise_streak must be >= 0")
 
 

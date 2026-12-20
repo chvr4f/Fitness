@@ -114,15 +114,12 @@ class Overlay:
         assert result.keypoints is not None
         kp = result.keypoints
         style = exercise.skeleton
-        warnings = result.live.warnings
-        at_depth = result.phase in ACTIVE_PHASES and result.live.depth_reached
-        red_groups = {g for label in warnings for g in style.warnings.get(label, ())}
-        red_joints = {int(j) for label in warnings for j in style.warning_joints.get(label, ())}
+        marks = style.highlight(result.live, in_rep=result.phase in ACTIVE_PHASES)
 
         def group_color(group: str) -> Color:
-            if group in red_groups:
+            if group in marks.bad:
                 return RED
-            if at_depth and group in style.depth:
+            if group in marks.good:
                 return GREEN
             return SKELETON_COLOR if group in style.active else GREY
 
@@ -135,7 +132,7 @@ class Overlay:
         for idx in range(len(kp)):
             p = _point(kp[idx])
             if p is not None:
-                color = RED if idx in red_joints else WHITE
+                color = RED if idx in marks.bad_joints else WHITE
                 cv2.circle(img, p, radius, color, -1, cv2.LINE_AA)
 
     def _stats(

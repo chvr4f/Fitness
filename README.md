@@ -4,8 +4,11 @@ Real-time **squat and push-up form feedback** from a laptop webcam. FormGuard tr
 athlete's pose, counts reps, checks each rep for common form errors, and gives a 0–100 form score
 per rep and per session. A **voice coach** counts reps out loud, guides you into position and
 calls out the most important correction. It will become a biomechanics risk signal in the SportGuard AI platform.
-The back squat is the main exercise (it has the labelled datasets used for fine-tuning and the
-classifier); push-ups are rule-based and suit a classroom demo where squats are not possible.
+Push-ups are the exercise of the class demo: their limits are learned from hand-labelled reps.
+The limits for squats are set by hand.
+
+It comes as a [web app](#run-the-web-app) that coaches you through a set, and as a plain
+[OpenCV window](#run-the-live-demo).
 
 > **Form feedback / injury-risk indicator only — not a medical diagnosis.**
 > FormGuard never stores video: only keypoint-derived numbers, labels and scores.
@@ -23,10 +26,12 @@ classifier); push-ups are rule-based and suit a classroom demo where squats are 
 
 | Check | Label | What is measured |
 |---|---|---|
-| Depth | `insufficient_depth` | elbows must bend to about 90° (≤ 100°) |
-| Hip sag | `hip_sag` | hips more than 15° below the straight shoulder–ankle line |
-| Hip pike | `hip_pike` | hips more than 20° above that line |
+| Depth | `insufficient_depth` | the shoulders must come down to about a quarter of the body length above the hands (≤ 0.267) |
+| Hip sag | `hip_sag` | body bent more than 9.2° at the hips, hips below the straight shoulder–ankle line |
+| Hip pike | `hip_pike` | body bent more than 13.4° at the hips, hips above that line |
 | Lockout | `incomplete_lockout` | arms straight (≥ 145°) at the top before each rep |
+
+The first three limits are learned from hand-labelled push-ups ([Form classifier](#form-classifier-phase-4)).
 
 A check that cannot be judged from the current view is reported as `n/a`, never as a pass.
 Faults must last at least 0.2 s to count, so one-frame keypoint glitches never flag a rep.
@@ -41,7 +46,8 @@ Faults must last at least 0.2 s to count, so one-frame keypoint glitches never f
 | 2c | Voice coach: spoken rep counts, setup guidance and corrections | **done** |
 | 3 | Pose fine-tuning + before/after evaluation | **done** (in review) |
 | 4 | Form classifier (GRU / 1D-CNN) vs rule baseline, rules learned from hand labels | **done** (in review) |
-| 5 | FastAPI + MySQL + React integration | |
+| 5a | Web app (FastAPI + React): choose an exercise, get coached, see a summary | **done** (in review) |
+| 5b | Accounts and workout history (MySQL), integration in SportGuard AI | |
 | 6 | ONNX/OpenVINO export, Gradio fallback, backup recording mode | |
 
 ## Setup
@@ -62,7 +68,49 @@ Without it the demo warns and uses the pretrained `yolo26n-pose.pt` (~7 MB, down
 run), which follows push-ups less well.
 If YOLO26 is unavailable, FormGuard falls back to `yolo11n-pose.pt` automatically.
 
+## Run the web app
+
+```bash
+uv run python scripts/run_app.py               # then everything happens in the browser
+uv run python scripts/run_app.py --port 8001   # if port 8000 is already in use
+```
+
+The first start builds the page, which needs [Node.js](https://nodejs.org) 22.12 or newer (and the
+internet, once). After that it also works offline. Stop it with `Ctrl+C`.
+
+1. **Choose** push-ups or squats, and a rep goal if you want one.
+2. **Get ready.** Allow the camera. The coach helps until three boxes are ticked: whole body in the
+   picture, right angle to the camera, holding the start position. Then: "Ready. Go!"
+3. **Train.** The whole bottom of the screen turns green for a good rep and orange for one to fix,
+   so you can see it from the floor. The gauge on the right fills downwards; the line is low enough.
+4. **Summary:** every rep with its score, and the most common mistake next to the right way. It opens
+   by itself 2.5 s after the goal is reached, or after 8 s without a rep (25 s while a goal is still
+   open), so nobody has to walk to the computer.
+
+| Key | Action |
+|---|---|
+| `Space` | pause / continue (the time in between does not count) |
+| `S` | finish the set and show the summary |
+| `M` | mute / unmute the coach |
+| `F` | full screen |
+
+**Camera:** choose it on the "Get ready" screen, for example an iPhone (see
+[Using an iPhone](#using-an-iphone-as-the-camera-easier-push-up-demo)). The camera tips below for
+[squats](#camera-setup-squats) and [push-ups](#camera-setup-push-ups) apply here too.
+
+**Privacy:** the browser sends small pictures to the Python program on the same computer. They are
+analysed in memory and dropped: nothing is saved, not even the scores yet. The server answers only
+to this computer (`127.0.0.1`) and refuses connections from other websites.
+
+**How it works:** the page (`web/`, React + TypeScript) sends JPEG pictures (640 px, the size the pose
+model looks at) over a WebSocket. The server (`src/formguard/api/`, FastAPI) runs the same pipeline
+and coach as the live demo and answers with the skeleton, the rep count and what to say; the browser
+speaks it. Page texts, goals and timings are in [`configs/web_app.yaml`](configs/web_app.yaml).
+
 ## Run the live demo
+
+The same analysis in a plain OpenCV window, without a browser. Good as a backup; it also takes video
+files and writes a rep log.
 
 ```bash
 uv run python demo/live_demo.py                  # webcam 0, squats, view detected automatically
@@ -134,14 +182,15 @@ video never slows down. What it says:
 |---|---|
 | Start / exercise switch | "Push-ups. Side-on to the camera, then hold the top of a push-up." |
 | Setup problem lasting 2 s | "Step into the camera view", "Step back, I need to see your whole body", "Turn sideways to the camera" (push-ups), "Get into the top of a push-up and hold still" |
-| Start pose calibrated | "Ready. Go!" |
+| Holding the start pose still | "Ready. Go!" |
 | Each rep | "3." plus the costliest fault of that rep ("3. Go lower"), "Better!" after a fixed fault, "Great form!" every 3 good reps in a row |
 | A fault lasting during a rep | "Hips up", "Chest up", "Push your knees out", … |
 | 8 s without a rep | "Set done. 10 reps, average score 86." |
+| With a rep goal (web app) | "10. Goal reached!", or "4 reps to go" after 8 s of rest |
 
 It does not nag: the same cue is not repeated within 8 s, there is at most one live cue per rep,
-and a late rep count or correction is skipped rather than said late. A new rep count cuts off
-anything still being said. All phrases and timings are in the `coach:` section of
+and a late rep count or correction is skipped rather than said late. A new rep count, and
+"Ready. Go!", cut off anything still being said. All phrases and timings are in the `coach:` section of
 [`configs/formguard.yaml`](configs/formguard.yaml).
 
 Voices: macOS `say` (default voice `Samantha`; list them with `say -v '?'`), Windows SAPI
@@ -504,12 +553,17 @@ uv run pytest              # unit + pipeline tests on synthetic squats/push-ups 
 uv run ruff check .        # lint
 uv run ruff format .       # format
 uv run mypy src demo scripts   # type check
+
+cd web
+npm test                   # the page's own logic: what to say when, figures
+npm run dev                # page with live reload, next to: run_app.py --no-browser
 ```
 
 The tests use synthetic stick-figure squats and push-ups (`tests/synth.py`) with a known rep
 count and known faults (depth, lean, valgus, heel lift; elbow depth, hip sag/pike, lockout),
 and run the whole pipeline after the pose model, including an overlay smoke test and the
 voice coach's cues (speech itself is tested with a fake engine, so the tests are silent).
+The web server is tested the same way, with synthetic poses instead of a camera.
 Dataset converters are tested on small fake copies of each dataset's real file layout
 (`tests/datafakes.py`).
 
@@ -517,6 +571,7 @@ Dataset converters are tested on small fake copies of each dataset's real file l
 
 ```
 configs/formguard.yaml     all live-pipeline thresholds
+configs/web_app.yaml       web app: page texts, rep goals, picture quality, port
 configs/datasets.yaml      dataset paths, label maps, split settings
 configs/gym_pose.yaml      Ultralytics dataset config for pose fine-tuning
 configs/gym_pose_labels_only.yaml  the same set without pseudo-labels (ablation)
@@ -546,6 +601,11 @@ src/formguard/
   form_eval.py             rules vs classifiers, leave-one-person-out
   label_server.py          local web server of the labelling page (label_page.html)
   pose_eval.py             PCK, detection rate, feature errors, confidence intervals over videos
+  api/                     web app server
+    app.py                 FastAPI: page settings, live WebSocket, serves the built page
+    session.py             one set: pictures in, skeleton + reps + cues + summary out
+    messages.py            the messages between page and server
+    config.py              loads configs/web_app.yaml
   data/
     samples.py             common rep-sample format, resampling to 64 frames
     keypoint_maps.py       MediaPipe-33 / Penn-13 -> COCO-17
@@ -567,6 +627,12 @@ scripts/
   train_pose.py            fine-tune the pose model (one variant)
   watch_training.py        live progress of the fine-tuning runs
   eval_pose.py             pretrained vs fine-tuned: tables + chart in reports/pose_eval/
+  run_app.py               start the web app
+web/                       the web page (React + TypeScript + Vite)
+  src/screens/             Choose, Live (get ready + training), Summary
+  src/live.ts              sends camera pictures, receives the analysis
+  src/speech.ts            the coach's voice in the browser
+  src/pose.ts, Figure.tsx  the moving figures that show a mistake and the right way
 demo/live_demo.py          OpenCV live demo
 annotations/pushup_side/   manual push-up labels (text only, committed)
 tests/                     pytest suite, synthetic squat/push-up generator, fake datasets
@@ -578,4 +644,4 @@ reports/form_eval/         form classifier results (committed)
 runs/                      Ultralytics training runs (gitignored)
 ```
 
-Later phases add `api/`, `web/` and `demo/gradio_app.py`.
+Later phases add workout history (MySQL) and `demo/gradio_app.py`.

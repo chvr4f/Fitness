@@ -95,6 +95,14 @@ class FormGuardPipeline:
         self.counter.reset()
         self.session.reset()
 
+    def interrupt(self) -> None:
+        """The video was paused: forget the rep in progress and the last body position, but keep
+        the reps, the scores and the calibration."""
+        self._tracker.reset()
+        self._smoother.reset()
+        self._features.reset()
+        self.counter.interrupt()
+
     def process_frame(self, frame: NDArray[np.uint8], t: float) -> FrameResult:
         """Run pose estimation on a BGR frame captured at time ``t`` (seconds)."""
         if self._estimator is None:
@@ -160,4 +168,4 @@ class FormGuardPipeline:
         )
 
     def _calibration(self) -> float:
-        return 1.0 if self.counter.calibrated else self.counter.calibration_fraction
+        return self.counter.calibration_fraction
