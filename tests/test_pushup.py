@@ -63,11 +63,14 @@ def test_features_top_and_bottom() -> None:
     top = extractor.compute(pushup_at(PushupSpec(), 0.0), conf, 0.0, View.SIDE)
     assert top.in_position
     assert top.elbow_angle == pytest.approx(175.0)
-    assert top.shoulder_rel == pytest.approx(90.0 * math.cos(math.radians(5.0)) / 80.0)
+    kp = pushup_at(PushupSpec(), 0.0)
+    body = float(np.linalg.norm(kp[KP.L_SHOULDER] - kp[KP.L_ANKLE]))
+    arm = 80.0 + 90.0 * math.cos(math.radians(5.0))  # forearm + upper arm, vertical part
+    assert top.shoulder_height == pytest.approx(arm / body)
     bottom = extractor.compute(pushup_at(PushupSpec(), 1.0), conf, 1.0, View.SIDE)
     assert bottom.elbow_angle == pytest.approx(85.0)
-    assert bottom.shoulder_rel < 0  # shoulder just below the elbow
-    assert bottom.rep_signal == bottom.shoulder_rel
+    assert bottom.shoulder_height < 0.25
+    assert bottom.rep_signal == bottom.shoulder_height
 
 
 def test_no_rep_signal_out_of_position_or_head_on() -> None:
@@ -77,7 +80,7 @@ def test_no_rep_signal_out_of_position_or_head_on() -> None:
     assert not head_on.in_position and math.isnan(head_on.rep_signal)
     standing = _standing_arms_down()
     upright = extractor.compute(standing, conf, 0.1, View.SIDE)
-    assert math.isfinite(upright.shoulder_rel)  # arms hang straight: looks like a "top"...
+    assert math.isfinite(upright.shoulder_height)  # arms hang straight: looks like a "top"...
     assert not upright.in_position and math.isnan(upright.rep_signal)  # ...but not a plank
 
 
@@ -110,6 +113,51 @@ def test_counts_pushups_with_noise_and_either_facing(cfg: FormGuardConfig) -> No
 def test_small_elbow_bends_are_not_reps(cfg: FormGuardConfig) -> None:
     spec = PushupSpec(bottom_elbow_deg=150.0)  # progress only ~0.13
     assert run(cfg, pushup_session(spec, reps=4)).counter.count == 0
+
+
+def test_very_shallow_pushups_are_counted_and_criticised(cfg: FormGuardConfig) -> None:
+    """They used to be ignored, so the athlete got no feedback at all."""
+    for r in assess(cfg, PushupSpec(bottom_elbow_deg=130.0), reps=3):
+        assert r.labels == (FormLabel.INSUFFICIENT_DEPTH,)
+
+
+def _session_without_full_return(top: float, reps: int = 4) -> list:
+    """Starts with straight arms, but only comes back up to depth fraction ``top`` each time."""
+    fps, conf = 30, default_conf("side")
+    depth = [0.0] * 45
+    previous = 0.0
+    for _ in range(reps):
+        down = [previous + (1 - previous) * (1 - math.cos(math.pi * i / 25)) / 2 for i in range(25)]
+        up = [top + (1 - top) * (1 + math.cos(math.pi * i / 25)) / 2 for i in range(25)]
+        depth += down + up
+        previous = top
+    depth += [top] * 45  # rests there at the end
+    return [(i / fps, [detection(pushup_at(PushupSpec(), s), conf)]) for i, s in enumerate(depth)]
+
+
+@pytest.mark.parametrize("top", [0.0, 0.2, 0.35])
+def test_reps_count_without_coming_all_the_way_up(cfg: FormGuardConfig, top: float) -> None:
+    assert run(cfg, _session_without_full_return(top)).counter.count == 4
+
+
+def test_counting_recovers_after_the_camera_moves(cfg: FormGuardConfig) -> None:
+    """Seen from another angle the top looks lower: holding still there must be enough."""
+    stream = pushup_session(PushupSpec(), reps=2)
+    start = stream[-1][0] + 1 / 30
+    for t, detections in pushup_session(PushupSpec(), reps=3):
+        kp = detections[0].keypoints.copy()
+        kp[:, 1] = 500.0 + 0.7 * (kp[:, 1] - 500.0)
+        stream.append((start + t, [detection(kp, default_conf("side"))]))
+    assert run(cfg, stream).counter.count == 5
+
+
+def test_bounce_at_the_bottom_is_one_rep(cfg: FormGuardConfig) -> None:
+    down = [(1 - math.cos(math.pi * i / 25)) / 2 for i in range(25)]
+    bounce = [1.0 - 0.2 * math.sin(math.pi * i / 15) for i in range(30)]  # up by a fifth, twice
+    depth = [0.0] * 45 + down + [min(1.0, b) for b in bounce] + down[::-1] + [0.0] * 20
+    conf = default_conf("side")
+    stream = [(i / 30, [detection(pushup_at(PushupSpec(), s), conf)]) for i, s in enumerate(depth)]
+    assert run(cfg, stream).counter.count == 1
 
 
 def test_standing_person_is_never_calibrated(cfg: FormGuardConfig) -> None:

@@ -173,7 +173,8 @@ class Overlay:
         y1, y2 = int(110 * s), h - int(190 * s)
         if y2 - y1 < 40:
             return
-        full = 1.25  # progress shown at the top of the gauge
+        target = result.depth_target
+        full = 1.4 * target if math.isfinite(target) else 1.25  # progress at the top of the gauge
         _panel(img, x1 - int(14 * s), y1 - int(40 * s), x2 + int(14 * s), y2 + int(12 * s))
         cv2.rectangle(img, (x1, y1), (x2, y2), GREY, 1)
         _text(img, "DEPTH", (x1 - int(10 * s), y1 - int(14 * s)), 0.5 * s, WHITE)
@@ -182,8 +183,8 @@ class Overlay:
             top = int(y2 - frac * (y2 - y1))
             color = GREEN if result.live.depth_reached else ORANGE
             cv2.rectangle(img, (x1 + 2, top), (x2 - 2, y2 - 2), color, -1)
-        if math.isfinite(result.depth_target):
-            ty = int(y2 - min(1.0, max(0.0, result.depth_target / full)) * (y2 - y1))
+        if math.isfinite(target):
+            ty = int(y2 - min(1.0, max(0.0, target / full)) * (y2 - y1))
             cv2.line(img, (x1 - int(8 * s), ty), (x2 + int(8 * s), ty), WHITE, 2)
 
     def _timeline(self, img: Image, session: Session, s: float) -> None:

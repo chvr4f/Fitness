@@ -1,14 +1,14 @@
 """Push-up analysis: per-frame features and rule-based form checks.
 
-The push-up reuses the squat machinery with the arm in place of the leg. In the push-up
-position the forearm stays roughly vertical like the shin and the upper arm swings like the
-thigh, so::
+One signal drives both the rep counter and the depth check: how high the shoulders are above the
+hands, in body lengths (shoulder to ankle)::
 
-    shoulder_rel = (elbow_y - shoulder_y) / (wrist_y - elbow_y)
+    shoulder_height = (wrist_y - shoulder_y) / |shoulder - ankle|
 
-is about 1 at the top (arms straight) and near 0 at the bottom. It drives the shared rep
-counter, exactly like ``hip_rel`` for squats. Depth itself is judged from the elbow angle: real
-forearms are not vertical, so shoulder height is only a loose proxy for "elbows at 90 degrees".
+It is about 0.4 with straight arms and 0.15 to 0.25 at the bottom of a good push-up, whatever the
+camera distance. The elbow angle would be the textbook measure of depth, but seen from the side an
+elbow that points at the camera looks straight: on the hand-labelled push-ups the shoulder height
+found 88 % of the shallow reps and the elbow angle 52 % (README, "Form classifier").
 
 Push-ups are analysed in side view only: head-on, the hip line and the elbow angle are hidden.
 Frames that are not side-on, or where the athlete is not in the push-up position (trunk close
@@ -31,7 +31,6 @@ from formguard.features import (
     SideSelector,
     View,
     angle_deg,
-    height_ratio,
     inclination_deg,
     mean_ignoring_nan,
 )
@@ -109,17 +108,25 @@ def hip_bend_deg(shoulder: FloatArray, hip: FloatArray, ankle: FloatArray) -> fl
 
 
 class ArmMetrics(NamedTuple):
-    shoulder_rel: float
+    shoulder_height: float
     elbow_angle: float
     hip_bend: float
     trunk_lean: float
+
+
+def shoulder_height(shoulder: FloatArray, wrist: FloatArray, ankle: FloatArray) -> float:
+    """Height of the shoulder above the hand in body lengths; NaN if a point is missing."""
+    body = float(np.linalg.norm(shoulder - ankle))
+    if not math.isfinite(body) or body < 1e-6:
+        return NAN
+    return float(wrist[1] - shoulder[1]) / body
 
 
 def arm_metrics(kp: FloatArray, side: Side) -> ArmMetrics:
     j = ARM_SIDES[side]
     sh, el, wr, hip, ank = kp[j.shoulder], kp[j.elbow], kp[j.wrist], kp[j.hip], kp[j.ankle]
     return ArmMetrics(
-        shoulder_rel=height_ratio(sh, el, wr),
+        shoulder_height=shoulder_height(sh, wr, ank),
         elbow_angle=angle_deg(sh, el, wr),
         hip_bend=hip_bend_deg(sh, hip, ank),
         trunk_lean=inclination_deg(hip, sh),
@@ -137,17 +144,17 @@ class PushupFeatures:
     view: View | None
     side: Side  # body side used for the measurements (the one facing the camera)
     in_position: bool  # side view and trunk far enough from vertical (not standing)
-    shoulder_rel: float
+    shoulder_height: float  # body lengths above the hands, ~0.4 with straight arms
     elbow_angle: float  # shoulder-elbow-wrist, 180 = straight arm
     hip_bend: float  # degrees, > 0 hips sag, < 0 hips piked
     trunk_lean: float  # hip->shoulder from vertical, 90 = horizontal
-    shoulder_rel_vel: float  # per second
+    shoulder_height_vel: float  # per second
     elbow_angle_vel: float  # degrees per second
 
     @property
     def rep_signal(self) -> float:
-        """shoulder_rel, but only in the push-up position (see :mod:`formguard.reps`)."""
-        return self.shoulder_rel if self.in_position else NAN
+        """shoulder_height, but only in the push-up position (see :mod:`formguard.reps`)."""
+        return self.shoulder_height if self.in_position else NAN
 
 
 def _velocity(curr: float, prev: float, dt: float) -> float:
@@ -179,9 +186,9 @@ class PushupFeatureExtractor:
         """Features of one frame. ``lock_side`` keeps the measured body side (used mid-rep)."""
         side = self._sides.update(conf, allow_switch=not lock_side)
         metrics = arm_metrics(kp, side)
-        if not math.isfinite(metrics.shoulder_rel):
+        if not math.isfinite(metrics.shoulder_height):
             other = arm_metrics(kp, side.other)
-            if math.isfinite(other.shoulder_rel):
+            if math.isfinite(other.shoulder_height):
                 metrics, side = other, side.other
         trunk = metrics.trunk_lean
         if not math.isfinite(trunk):  # torso of the measured side hidden: use the other side
@@ -195,11 +202,11 @@ class PushupFeatureExtractor:
             view=view,
             side=side,
             in_position=in_position,
-            shoulder_rel=metrics.shoulder_rel,
+            shoulder_height=metrics.shoulder_height,
             elbow_angle=metrics.elbow_angle,
             hip_bend=metrics.hip_bend,
             trunk_lean=trunk,
-            shoulder_rel_vel=_velocity(metrics.shoulder_rel, prev.shoulder_rel, dt)
+            shoulder_height_vel=_velocity(metrics.shoulder_height, prev.shoulder_height, dt)
             if prev
             else NAN,
             elbow_angle_vel=_velocity(metrics.elbow_angle, prev.elbow_angle, dt) if prev else NAN,
@@ -214,14 +221,14 @@ PushupRep = Rep[PushupFeatures]
 
 
 def check_depth(rep: PushupRep, rules: PushupRulesConfig) -> CheckResult:
-    """The elbows must bend to ``max_elbow_deg`` (held for ``min_duration_s``)."""
+    """The shoulders must get down to ``max_shoulder_height`` (held for ``min_duration_s``)."""
     cfg = rules.depth
     label = FormLabel.INSUFFICIENT_DEPTH
-    deepest = sustained_min(rep.series("elbow_angle"), window_frames(rep, cfg.min_duration_s))
-    if not math.isfinite(deepest):
-        return not_applicable(label, cfg.max_elbow_deg)
-    excess = (deepest - cfg.max_elbow_deg) / cfg.span_deg
-    return check_result(label, deepest, cfg.max_elbow_deg, excess)
+    limit = cfg.max_shoulder_height
+    lowest = sustained_min(rep.series("shoulder_height"), window_frames(rep, cfg.min_duration_s))
+    if not math.isfinite(lowest):
+        return not_applicable(label, limit)
+    return check_result(label, lowest, limit, (lowest - limit) / cfg.span)
 
 
 def _check_body_line(
@@ -276,7 +283,7 @@ def live_status(
     f: PushupFeatures, progress: float, in_rep: bool, rules: PushupRulesConfig
 ) -> LiveStatus:
     """Per-frame version of the rules for live colouring (lockout is judged per rep only)."""
-    depth_reached = math.isfinite(f.elbow_angle) and f.elbow_angle <= rules.depth.max_elbow_deg
+    depth_reached = f.shoulder_height <= rules.depth.max_shoulder_height  # False for NaN
     if not in_rep or not math.isfinite(progress):
         return LiveStatus(depth_reached=depth_reached)
     warnings: set[FormLabel] = set()

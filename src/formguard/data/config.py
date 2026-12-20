@@ -80,6 +80,7 @@ class MendeleyConfig:
     exercise_keyword: str
     video_extensions: tuple[str, ...]
     labels: dict[str, str]
+    misfiled: tuple[str, ...]
 
     def __post_init__(self) -> None:
         _check_labels(self.labels, "mendeley.labels")
@@ -146,12 +147,55 @@ class PseudoLabelConfig:
 
 
 @dataclass(frozen=True)
+class PushupCutConfig:
+    """How recorded push-ups are cut into reps (see ``data/pushup_segment.py``)."""
+
+    min_drop: float
+    top_band: float
+    min_symmetry: float
+    min_duration_s: float
+    max_duration_s: float
+    max_gap_s: float
+    min_measured: float
+    hand_window_s: float
+
+    def __post_init__(self) -> None:
+        if self.min_drop <= 0.0:
+            raise ConfigError("labelling.cut.min_drop must be > 0")
+        if not 0.0 <= self.top_band < 0.5:
+            raise ConfigError("labelling.cut.top_band must be in [0, 0.5)")
+        if not 0.0 < self.min_duration_s < self.max_duration_s:
+            raise ConfigError("labelling.cut: need 0 < min_duration_s < max_duration_s")
+
+
+@dataclass(frozen=True)
+class LabellingConfig:
+    """The manual push-up labels (see ``labelling.py``)."""
+
+    dir: str
+    model: str
+    exercise_keyword: str
+    view: str
+    seed: int
+    second_person_reps: int
+    clip_max_width: int
+    clip_margin: float
+    clip_pad_s: float
+    cut: PushupCutConfig
+
+    @property
+    def path(self) -> Path:
+        return REPO_ROOT / self.dir
+
+
+@dataclass(frozen=True)
 class DatasetsConfig:
     paths: PathsConfig
     sequences: SequencesConfig
     splits: SplitsConfig
     zenodo_skeleton: ZenodoSkeletonConfig
     mendeley: MendeleyConfig
+    labelling: LabellingConfig
     binus: BinusConfig
     penn_action: PennActionConfig
     roboflow: RoboflowConfig

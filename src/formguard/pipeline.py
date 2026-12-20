@@ -142,8 +142,8 @@ class FormGuardPipeline:
             completed = RepResult(exercise.name, rep, assessment, exercise.score(assessment))
             self.session.add(completed)
 
-        progress = counter.progress(features.rep_signal)
-        live = exercise.live_status(features, progress, counter.current_reference, counter.in_rep)
+        progress, rest = counter.progress(features.rep_signal), counter.current_reference
+        live = exercise.live_status(features, progress, rest, counter.in_rep)
         return FrameResult(
             t=t,
             keypoints=keypoints,
@@ -153,7 +153,7 @@ class FormGuardPipeline:
             phase=counter.phase,
             progress=progress,
             calibration=self._calibration(),
-            depth_target=counter.progress(exercise.depth_target),
+            depth_target=exercise.depth_target(rest.rep_signal) if rest is not None else math.nan,
             live=live,
             completed=completed,
             inference_ms=inference_ms,

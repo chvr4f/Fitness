@@ -10,7 +10,6 @@ a feature extractor, rule checks, a config section and an :class:`Exercise` subc
 
 from __future__ import annotations
 
-import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -33,7 +32,7 @@ from formguard.config import (
 from formguard.features import FeatureExtractor, FrameFeatures, View
 from formguard.keypoints import KP
 from formguard.pushup import PushupFeatureExtractor, PushupFeatures
-from formguard.reps import Rep, RepFrame
+from formguard.reps import Rep, RepFrame, depth_progress
 from formguard.rules import FormLabel, LiveStatus, RepAssessment
 from formguard.scoring import check_penalty, rep_score
 from formguard.session import MetricColumn
@@ -102,11 +101,9 @@ class Exercise(ABC, Generic[F]):
     def live_status(self, f: F, progress: float, reference: F | None, in_rep: bool) -> LiveStatus:
         """Per-frame warnings for the overlay."""
 
-    @property
     @abstractmethod
-    def depth_target(self) -> float:
-        """Rep-signal value at which the depth check passes, drawn as a line on the depth
-        gauge; NaN if depth is judged from another measurement (no line is drawn)."""
+    def depth_target(self, rest_signal: float) -> float:
+        """Progress at which the depth check passes, drawn as a line on the depth gauge."""
 
     def score(self, assessment: RepAssessment) -> float:
         return rep_score(assessment, self._weights, self._scoring)
@@ -157,9 +154,8 @@ class SquatExercise(Exercise[FrameFeatures]):
     ) -> LiveStatus:
         return rules.live_status(f, progress, reference, in_rep, self.cfg.rules)
 
-    @property
-    def depth_target(self) -> float:
-        return self.cfg.rules.depth.max_hip_rel
+    def depth_target(self, rest_signal: float) -> float:
+        return float(depth_progress(self.cfg.rules.depth.max_hip_rel, rest_signal))
 
 
 class PushupExercise(Exercise[PushupFeatures]):
@@ -177,7 +173,7 @@ class PushupExercise(Exercise[PushupFeatures]):
         },
     )
     csv_columns = (
-        MetricColumn(FormLabel.INSUFFICIENT_DEPTH, "min_elbow_deg", "depth", 1),
+        MetricColumn(FormLabel.INSUFFICIENT_DEPTH, "min_shoulder_height", "depth"),
         MetricColumn(FormLabel.HIP_SAG, "max_hip_sag_deg", "hip_sag", 1),
         MetricColumn(FormLabel.HIP_PIKE, "max_hip_pike_deg", "hip_pike", 1),
         MetricColumn(FormLabel.INCOMPLETE_LOCKOUT, "top_elbow_deg", "lockout", 1),
@@ -202,9 +198,8 @@ class PushupExercise(Exercise[PushupFeatures]):
     ) -> LiveStatus:
         return pushup.live_status(f, progress, in_rep, self.cfg.rules)
 
-    @property
-    def depth_target(self) -> float:
-        return math.nan  # depth is judged from the elbow angle, not from the rep signal
+    def depth_target(self, rest_signal: float) -> float:
+        return float(depth_progress(self.cfg.rules.depth.max_shoulder_height, rest_signal))
 
 
 def make_exercise(name: str, cfg: FormGuardConfig) -> Exercise[Any]:

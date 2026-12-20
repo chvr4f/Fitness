@@ -5,10 +5,16 @@ naming encodes subject, exercise, quality and view; the parser reads those from 
 file-name token, so any of the three zip layouts (exercise-, quality- or subject-wise) works.
 Videos are run through the pose model once (cached), cut into reps, and each rep becomes a
 sample labelled ``correct`` (good) or ``incorrect`` (bad, error type unknown).
+
+Some files are byte-identical copies of each other. Copies filed under another person are listed
+in the config (``misfiled``) and skipped. A video labelled both good and bad is kept once with
+quality ``unknown``: it can be labelled by hand, but is never used with the dataset's own label.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +32,7 @@ from formguard.features import View
 from formguard.pose import PoseEstimator
 
 DATASET = "mendeley"
+UNKNOWN = "unknown"  # quality of a video that the dataset labels both good and bad
 
 QUALITY_TOKENS = {
     "good": "good",
@@ -55,7 +62,7 @@ class MendeleyVideo:
     path: Path
     source: str  # path relative to the raw folder
     subject: str  # "s07"
-    quality: str  # "good" / "bad"
+    quality: str  # "good" / "bad" / "unknown" (the dataset says both)
     view: str  # "front" / "side" / "diagonal"
 
 
@@ -78,18 +85,45 @@ def parse_video_path(relative: str) -> tuple[str, str, str]:
     return f"s{subjects.pop():02d}", qualities.pop(), views.pop()
 
 
+def _drop_copies(videos: list[MendeleyVideo], report: Report) -> list[MendeleyVideo]:
+    """Keep one of each set of byte-identical files (only files of equal size are compared)."""
+    by_size: dict[int, list[MendeleyVideo]] = {}
+    for video in videos:
+        by_size.setdefault(video.path.stat().st_size, []).append(video)
+    by_content: dict[str, list[MendeleyVideo]] = {}
+    for size, group in by_size.items():
+        for video in group:
+            same = hashlib.sha256(video.path.read_bytes()).hexdigest() if len(group) > 1 else ""
+            by_content.setdefault(f"{size}:{same}", []).append(video)
+
+    kept: dict[Path, MendeleyVideo] = {}
+    for copies in by_content.values():
+        first = copies[0]
+        if len({v.subject for v in copies}) > 1:
+            names = ", ".join(v.path.name for v in copies)
+            report.problem(f"same video under several people, list the wrong one: {names}")
+        if len({v.quality for v in copies}) > 1:
+            report.notes.append(f"{first.path.name}: labelled both good and bad")
+            first = dataclasses.replace(first, quality=UNKNOWN)
+        kept[first.path] = first
+    return [kept[v.path] for v in videos if v.path in kept]
+
+
 def discover(raw_dir: Path, cfg: MendeleyConfig) -> tuple[list[MendeleyVideo], Report]:
     report = Report(DATASET)
     extensions = {e.lower() for e in cfg.video_extensions}
     seen: set[tuple[str, int]] = set()
     videos: list[MendeleyVideo] = []
-    duplicates = 0
+    duplicates = misfiled = 0
     for path in sorted(raw_dir.rglob("*")):
         if path.suffix.lower() not in extensions or path.name.startswith("._"):
             continue
         relative = path.relative_to(raw_dir).as_posix()
         if cfg.exercise_keyword not in relative.lower():
             continue  # another exercise
+        if path.stem in cfg.misfiled:
+            misfiled += 1
+            continue
         key = (path.name.lower(), path.stat().st_size)
         if key in seen:
             duplicates += 1  # same video extracted from more than one zip layout
@@ -101,7 +135,10 @@ def discover(raw_dir: Path, cfg: MendeleyConfig) -> tuple[list[MendeleyVideo], R
             report.problem(f"{relative}: {exc}")
             continue
         videos.append(MendeleyVideo(path, relative, subject, quality, view))
+    videos = _drop_copies(videos, report)
     report.found = len(videos)
+    if misfiled:
+        report.notes.append(f"{misfiled} copies of another person's video skipped")
     if duplicates:
         report.notes.append(f"{duplicates} duplicate videos ignored (several zip layouts)")
     subjects = {v.subject for v in videos}
@@ -131,6 +168,8 @@ def convert(
     cache_root = ds.paths.resolve("keypoints") / DATASET / model_name
     samples: list[Sample] = []
     for n, video in enumerate(videos, 1):
+        if video.quality == UNKNOWN:
+            continue
         progress(f"[{n}/{len(videos)}] {video.source}")
         vk = cached_video_keypoints(
             video.path, cache_root / f"{video.source}.npz", get_estimator, fg

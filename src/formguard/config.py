@@ -104,6 +104,7 @@ class CalibrationConfig:
     max_signal_std: float
     baseline_update_alpha: float
     baseline_update_max_progress: float
+    recalibrate: bool
 
     def __post_init__(self) -> None:
         _check_positive(self.frames, "calibration.frames")
@@ -123,6 +124,8 @@ class RepConfig:
     min_duration_s: float
     max_duration_s: float
     max_missing_frames: int
+    partial_return: float
+    settle_s: float
 
     def __post_init__(self) -> None:
         _require(
@@ -137,6 +140,8 @@ class RepConfig:
             0 <= self.min_duration_s < self.max_duration_s,
             "reps: need 0 <= min_duration_s < max_duration_s",
         )
+        _require(0 < self.partial_return <= 1, "reps.partial_return must be in (0, 1]")
+        _check_positive(self.settle_s, "reps.settle_s")
 
 
 @dataclass(frozen=True)
@@ -226,13 +231,13 @@ class SquatConfig:
 
 @dataclass(frozen=True)
 class PushupDepthRuleConfig:
-    max_elbow_deg: float
-    span_deg: float
+    max_shoulder_height: float
+    span: float
     min_duration_s: float
 
     def __post_init__(self) -> None:
-        _require(0 < self.max_elbow_deg < 180, "pushup.rules.depth.max_elbow_deg out of range")
-        _check_positive(self.span_deg, "pushup.rules.depth.span_deg")
+        _check_positive(self.max_shoulder_height, "pushup.rules.depth.max_shoulder_height")
+        _check_positive(self.span, "pushup.rules.depth.span")
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Label push-ups</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --ground: #14171a; --panel: #1d2226; --line: #343c42; --ink: #eef1f2; --dim: #a3aeb5;
+    --accent: #f2b84b; --on-accent: #1c1503; --bad: #ff8d7a;
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--ground); color: var(--ink);
+         display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 20px; padding: 12px 24px;
+           border-bottom: 1px solid var(--line); }
+  h1 { font-size: 16px; font-weight: 600; margin: 0; white-space: nowrap; }
+  progress { flex: 1; height: 6px; appearance: none; border: 0; border-radius: 3px;
+             overflow: hidden; background: var(--line); }
+  progress::-webkit-progress-bar { background: var(--line); }
+  progress::-webkit-progress-value { background: var(--accent); }
+  progress::-moz-progress-bar { background: var(--accent); }
+  #count { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px;
+         padding: 24px; align-items: start; }
+  .stage { display: grid; gap: 12px; }
+  .screen { position: relative; background: #000; border-radius: 8px; overflow: hidden;
+            height: min(68vh, 720px); display: grid; place-items: center; }
+  canvas { display: block; max-width: 100%; max-height: 100%; width: 100%; height: 100%;
+           object-fit: contain; }
+  #overlay { position: absolute; inset: 0; display: grid; place-content: center; gap: 12px;
+             justify-items: center; text-align: center; padding: 24px; background: #000b; }
+  #overlay[hidden] { display: none; }
+  #overlay p { margin: 0; max-width: 46ch; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .bar output { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+  button { font: inherit; color: inherit; cursor: pointer; border-radius: 8px;
+           border: 1px solid var(--line); background: var(--panel); padding: 8px 12px; }
+  button:hover:not(:disabled) { border-color: var(--dim); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .45; cursor: default; }
+  button[aria-pressed="true"] { border-color: var(--accent);
+                                background: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
+  kbd { font: 600 13px/1 ui-monospace, Menlo, Consolas, monospace; display: inline-grid;
+        place-items: center; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 5px;
+        background: var(--ground); border: 1px solid var(--line); }
+  h2 { font-size: 20px; margin: 0 0 4px; text-wrap: balance; }
+  .how { margin: 0 0 16px; color: var(--dim); font-size: 14px; }
+  #choices { display: grid; gap: 8px; }
+  #choices button { display: grid; grid-template-columns: 28px 64px 1fr; gap: 12px;
+                    align-items: center; text-align: left; padding: 8px 12px; }
+  #choices strong { display: block; font-weight: 600; }
+  #choices small { display: block; color: var(--dim); font-size: 13px; line-height: 1.35; }
+  #choices svg { width: 64px; height: 34px; stroke: var(--ink); fill: none; stroke-width: 3;
+                 stroke-linecap: round; stroke-linejoin: round; }
+  #choices svg .floor { stroke: #5b666d; stroke-width: 2; }
+  #choices svg .wrong { stroke: var(--accent); }
+  #save { width: 100%; margin-top: 12px; padding: 12px; font-weight: 600;
+          background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  #save kbd { background: transparent; border-color: currentColor; }
+  #message { min-height: 1.45em; margin: 12px 0 0; color: var(--bad); font-size: 14px; }
+  @media (max-width: 900px) {
+    main { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+    .screen { height: 46vh; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Label push-ups</h1>
+  <progress id="progress" max="1" value="0" aria-label="Reps labelled"></progress>
+  <span id="count"></span>
+</header>
+<main>
+  <section class="stage" aria-label="Video">
+    <div class="screen">
+      <canvas id="video" width="960" height="540" role="img" aria-label="The push-up, repeating"></canvas>
+      <div id="overlay"><p id="overlay-text">Loading…</p><button id="overlay-button" hidden></button></div>
+    </div>
+    <div class="bar">
+      <button id="previous"><kbd>←</kbd> Previous</button>
+      <button id="next"><kbd>→</kbd> Next</button>
+      <button id="pause" aria-pressed="false"><kbd>Space</kbd> Pause</button>
+      <button id="slow" aria-pressed="false"><kbd>S</kbd> Slow motion</button>
+      <button id="back-frame"><kbd>,</kbd> Step back</button>
+      <button id="forward-frame"><kbd>.</kbd> Step forward</button>
+      <output id="name"></output>
+    </div>
+  </section>
+  <section aria-label="Your answer">
+    <h2>What do you see in this rep?</h2>
+    <p class="how">Judge only this rep. <kbd>1</kbd> and <kbd>0</kbd> save straight away. Mistakes can
+      be combined: press every one you see, then <kbd>Enter</kbd>.</p>
+    <div id="choices"></div>
+    <button id="save"><kbd>Enter</kbd> Save and go on</button>
+    <p id="message" role="status"></p>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+// Body seen from the side: hands on the left, feet on the right.
+const FLOOR = '<path class="floor" d="M2 32H62"/>';
+const DRAWINGS = {
+  correct: '<path d="M14 21L58 29M14 21L24 20L22 31"/>',
+  insufficient_depth: '<path d="M14 11L58 29"/><path class="wrong" d="M14 11L18 21L14 31"/>',
+  hip_sag: '<path d="M14 8V31"/><path class="wrong" d="M14 8L34 27L58 29"/>',
+  hip_pike: '<path d="M14 14V31"/><path class="wrong" d="M14 14L36 5L58 29"/>',
+  incomplete_lockout: '<path d="M14 12L58 29"/><path class="wrong" d="M14 12L24 20L16 31"/>',
+  unclear: null,
+};
+const LOOP_PAUSE_MS = 450;  // rest at the end of the rep, so that loops are easy to tell apart
+const AHEAD = 2;            // reps loaded in advance
+
+let choices = [], reps = [], at = 0, picked = new Set(), busy = false;
+let clip = null, frame = 0, paused = false, slow = false, due = 0;
+const clips = new Map();    // rep id -> promise of {fps, images}
+
+async function ask(url, body) {
+  let reply;
+  try {
+    reply = await fetch(url, body && {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("The labelling program isn't answering. Check that its Terminal window is " +
+                    "still open. Your saved answers are safe.");
+  }
+  const data = await reply.json();
+  if (!reply.ok) throw new Error(data.error);
+  return data;
+}
+
+function load(rep) {
+  if (!clips.has(rep.id)) {
+    const wait = ask(`/api/clip?rep=${rep.id}`).then(async (data) => ({
+      fps: data.fps,
+      images: await Promise.all(data.frames.map(async (f) => {
+        const image = new Image();
+        image.src = `data:image/jpeg;base64,${f}`;
+        await image.decode();
+        return image;
+      })),
+    }));
+    wait.catch(() => clips.delete(rep.id));  // a failed load can be tried again
+    clips.set(rep.id, wait);
+  }
+  return clips.get(rep.id);
+}
+
+function overlay(text, button, action) {
+  $("overlay").hidden = !text;
+  $("overlay-text").textContent = text || "";
+  $("overlay-button").hidden = !button;
+  if (button) { $("overlay-button").textContent = button; $("overlay-button").onclick = action; }
+}
+
+async function show(index) {
+  at = index;
+  const rep = reps[at];
+  picked = new Set(rep.labels);
+  clip = null; frame = 0;
+  setPaused(false);
+  $("message").textContent = "";
+  draw();
+  const loading = setTimeout(() => { if (reps[at] === rep && !clip) overlay("Loading…"); }, 150);
+  try {
+    const loaded = await load(rep);
+    if (reps[at] !== rep) return;  // moved on while this one was loading
+    clip = loaded; frame = 0; due = 0;
+    overlay("");
+  } catch (error) {
+    if (reps[at] === rep) overlay(error.message, "Try again", () => show(at));
+    return;
+  } finally {
+    clearTimeout(loading);
+  }
+  const keep = new Set(reps.slice(Math.max(0, at - AHEAD), at + AHEAD + 1).map((r) => r.id));
+  for (const id of clips.keys()) if (!keep.has(id)) clips.delete(id);
+  for (const r of reps.slice(at + 1, at + AHEAD + 1)) load(r).catch(() => {});
+}
+
+function paint() {
+  const image = clip.images[frame], canvas = $("video");
+  if (canvas.width !== image.width || canvas.height !== image.height) {
+    canvas.width = image.width; canvas.height = image.height;
+  }
+  canvas.getContext("2d").drawImage(image, 0, 0);
+}
+
+function tick(now) {
+  if (clip && !paused && now >= due) {
+    paint();
+    const last = frame === clip.images.length - 1;
+    due = now + (1000 / clip.fps) * (slow ? 2.5 : 1) + (last ? LOOP_PAUSE_MS : 0) - 4;
+    frame = last ? 0 : frame + 1;
+  }
+  requestAnimationFrame(tick);
+}
+
+function step(by) {
+  if (!clip) return;
+  const count = clip.images.length;
+  // While playing, `frame` is the next picture; show the one on screen first.
+  if (!paused) { setPaused(true); frame = (frame + count - 1) % count; }
+  frame = (frame + by + count) % count;
+  paint();
+}
+
+function setPaused(value) { paused = value; $("pause").setAttribute("aria-pressed", value); }
+function setSlow(value) { slow = value; $("slow").setAttribute("aria-pressed", value); }
+
+function draw() {
+  const done = reps.filter((r) => r.labels.length).length;
+  $("progress").max = reps.length; $("progress").value = done;
+  $("count").textContent = `${done} of ${reps.length} done`;
+  $("name").textContent = `Rep ${at + 1}` + (reps[at].labels.length ? " · answered" : "");
+  $("previous").disabled = at === 0;
+  $("next").disabled = at === reps.length - 1 || !reps[at].labels.length;
+  for (const c of choices) c.button.setAttribute("aria-pressed", picked.has(c.value));
+}
+
+function pick(choice) {
+  if (busy) return;
+  $("message").textContent = "";
+  if (choice.alone) { picked = new Set([choice.value]); save(); return; }
+  for (const c of choices) if (c.alone) picked.delete(c.value);
+  if (!picked.delete(choice.value)) picked.add(choice.value);
+  draw();
+}
+
+async function save() {
+  if (busy) return;
+  if (!clip) { $("message").textContent = "Wait until the video is shown."; picked = new Set(reps[at].labels); return; }
+  if (!picked.size) { $("message").textContent = "Choose an answer first."; return; }
+  busy = true;
+  const rep = reps[at];
+  try {
+    rep.labels = (await ask("/api/label", {rep: rep.id, labels: [...picked]})).labels;
+  } catch (error) {
+    $("message").textContent = `Not saved. ${error.message}`;
+    draw();
+    return;
+  } finally {
+    busy = false;
+  }
+  draw();
+  const later = reps.findIndex((r, i) => i > at && !r.labels.length);
+  const next = later >= 0 ? later : reps.findIndex((r) => !r.labels.length);
+  if (next >= 0) show(next);
+  else overlay(`All ${reps.length} reps are labelled. You can close this page and stop the ` +
+               "program in the Terminal with Ctrl+C.", "Check my answers", () => show(0));
+}
+
+const KEYS = {
+  Enter: save,
+  ArrowLeft: () => $("previous").click(),
+  ArrowRight: () => $("next").click(),
+  " ": () => setPaused(!paused),
+  s: () => setSlow(!slow),
+  ",": () => step(-1),
+  ".": () => step(1),
+};
+document.addEventListener("keydown", (event) => {
+  if (event.repeat && !",.".includes(event.key)) return;
+  if (event.metaKey || event.ctrlKey || event.altKey || !reps.length) return;
+  if (!$("overlay-button").hidden && document.activeElement === $("overlay-button")) return;
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  // event.code covers keyboards whose top row needs Shift for digits (French AZERTY).
+  const digit = /^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1];
+  const choice = choices.find((c) => c.key === (digit ?? key));
+  const action = choice ? () => pick(choice) : KEYS[key];
+  if (!action) return;
+  event.preventDefault();  // also stops Space and Enter from pressing a focused button
+  action();
+});
+$("previous").onclick = () => show(at - 1);
+$("next").onclick = () => show(at + 1);
+$("pause").onclick = () => setPaused(!paused);
+$("slow").onclick = () => setSlow(!slow);
+$("back-frame").onclick = () => step(-1);
+$("forward-frame").onclick = () => step(1);
+$("save").onclick = save;
+
+async function start() {
+  overlay("Loading…");
+  try {
+    const session = await ask("/api/session");
+    reps = session.reps;
+    choices = session.choices;
+  } catch (error) {
+    overlay(error.message, "Try again", start);
+    return;
+  }
+  $("choices").replaceChildren(...choices.map((c) => {
+    c.button = document.createElement("button");
+    const drawing = DRAWINGS[c.value];
+    c.button.innerHTML = `<kbd></kbd><svg viewBox="0 0 64 34" aria-hidden="true">${
+      drawing ? FLOOR + drawing : ""}</svg><span><strong></strong><small></small></span>`;
+    c.button.querySelector("kbd").textContent = c.key;
+    c.button.querySelector("strong").textContent = c.title;
+    c.button.querySelector("small").textContent = c.hint;
+    c.button.onclick = () => pick(c);
+    return c.button;
+  }));
+  requestAnimationFrame(tick);
+  const first = reps.findIndex((r) => !r.labels.length);
+  show(first >= 0 ? first : 0);
+}
+start();
+</script>
+</body>
+</html>

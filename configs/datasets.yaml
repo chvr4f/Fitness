@@ -38,6 +38,37 @@ mendeley:
   labels:                               # form quality -> label ("incorrect" = bad, error type unknown)
     good: correct
     bad: incorrect
+  misfiled:                             # copies of ANOTHER person's video (byte-identical files;
+                                        # whose it is was decided from the clothing). Skipped, so
+                                        # that nobody is in both the training and the test set.
+    - subject_013_push_up_good_side     # = subject 010
+    - subject_014_push_up_bad_side      # = subject 020
+    - subject_005_squat_good_side       # = subject 006
+    - subject_005_squat_bad_side        # = subject 006
+    - subject_026_squat_bad_side        # = subject 015 (there labelled good)
+
+# Manual labels for the push-ups (scripts/label_reps.py): the dataset's own good/bad labels are
+# unreliable and do not say what is wrong, so every side-view rep is labelled by hand.
+labelling:
+  dir: annotations/pushup_side          # rep list + one label file per person (no video; in git)
+  model: models/formguard-pose-mixed.pt # finds the reps; its joints are never shown to the labeller
+  exercise_keyword: push_up
+  view: side                            # the camera angle of the live demo
+  seed: 42                              # order in which the reps are shown
+  second_person_reps: 80                # reps a second person should label to measure agreement
+  clip_max_width: 960                   # pixels
+  clip_margin: 0.2                      # space around the athlete, as a fraction of their size
+  clip_pad_s: 0.3                       # video shown before and after the rep
+  cut:                                  # signal: shoulder height above the hands, in body lengths
+    min_drop: 0.04                      # smallest shoulder drop that counts as a rep
+    top_band: 0.1                       # "at the top" = within this fraction of the drop
+    min_symmetry: 0.5                   # way down / way up (or the reverse) at least this, otherwise
+                                        # the video starts or stops in the middle of the rep
+    min_duration_s: 0.5
+    max_duration_s: 8.0
+    max_gap_s: 0.4                      # joints hidden for longer than this end the rep
+    min_measured: 0.6                   # share of the rep's frames in which the joints were seen
+    hand_window_s: 1.0                  # running median that steadies the hand position
 
 # Zenodo 17558630 (Binus): side-view JPGs in train/ and test/ class folders, no subject ids.
 binus:

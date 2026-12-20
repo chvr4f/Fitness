@@ -40,7 +40,7 @@ Faults must last at least 0.2 s to count, so one-frame keypoint glitches never f
 | 2b | Push-ups as a second exercise for the class demo (rules only) | **done** |
 | 2c | Voice coach: spoken rep counts, setup guidance and corrections | **done** |
 | 3 | Pose fine-tuning + before/after evaluation | **done** (in review) |
-| 4 | Form classifier (GRU / 1D-CNN) vs rule baseline | |
+| 4 | Form classifier (GRU / 1D-CNN) vs rule baseline, rules learned from hand labels | **done** (in review) |
 | 5 | FastAPI + MySQL + React integration | |
 | 6 | ONNX/OpenVINO export, Gradio fallback, backup recording mode | |
 
@@ -56,7 +56,10 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 uv sync
 ```
 
-The pose model weights (`yolo26n-pose.pt`, ~7 MB) are downloaded into `models/` on the first run.
+The demo uses our fine-tuned pose model, `models/formguard-pose-mixed.pt`. Model files are not in
+git: copy it into `models/`, or make it yourself ([Pose fine-tuning](#pose-fine-tuning-phase-3)).
+Without it the demo warns and uses the pretrained `yolo26n-pose.pt` (~7 MB, downloaded on the first
+run), which follows push-ups less well.
 If YOLO26 is unavailable, FormGuard falls back to `yolo11n-pose.pt` automatically.
 
 ## Run the live demo
@@ -169,18 +172,20 @@ frame -> YOLO pose (17 COCO keypoints) -> main person (largest, then tracked by 
       -> rep state machine on the rep signal -> rule checks -> rep score -> session score -> CSV
 ```
 
-- Each exercise has one **rep signal**, high at the top and ~0 at the bottom, built from the
-  same height ratio on the leg or the arm:
+- Each exercise has one **rep signal** that falls on the way down:
   `hip_rel = (knee_y - hip_y) / (ankle_y - knee_y)` for squats (~1 standing, 0 at
-  thigh-parallel) and `shoulder_rel = (elbow_y - shoulder_y) / (wrist_y - elbow_y)` for
-  push-ups (~1.2 arms straight, ~0 at the bottom: the forearm plays the shin, the upper arm the
-  thigh). **Progress** `= 1 - signal / rest_signal` normalises it to the athlete's own start
-  position (calibrated at the start, slowly updated between reps), so one state machine with
-  one set of thresholds counts both exercises.
+  thigh-parallel) and `shoulder_height = (wrist_y - shoulder_y) / body length` for push-ups
+  (~0.4 with straight arms, ~0.2 at the bottom). **Progress** `= 1 - signal / rest_signal`
+  normalises it to the athlete's own start position (calibrated at the start, slowly updated
+  between reps), so one state machine counts both exercises.
 - Reps: `CALIBRATING → TOP → DESCENDING → BOTTOM → ASCENDING → TOP`, with hysteresis,
   a minimum depth and plausible duration, so half movements and jitter are not counted.
-- Push-up depth is judged from the elbow angle rather than `shoulder_rel`: on real video the
-  forearms tilt, so shoulder height is only a loose proxy for "elbows at 90°".
+- A push-up also counts when the athlete does not come all the way back up: it ends once they have
+  risen half of the way and then rest or go down again. If they hold still at a new height (the
+  camera was moved, say), that becomes the new top.
+- Push-up depth is judged from how low the shoulders get, not from the elbow angle: an elbow that
+  points at the camera looks straight. The limits for depth, sagging and too high hips are learned
+  from hand-labelled push-ups, see [Form classifier](#form-classifier-phase-4).
 - View: shoulder width / torso length (~0.7 facing the camera, ~0 side-on), median-filtered,
   never switched in the middle of a rep.
 - Faults: lean, valgus and heel lift must persist for `min_duration_s` (0.2 s); the body side
@@ -203,10 +208,11 @@ The live demo is additionally capped by the webcam frame rate (usually 30 FPS).
 - Diagonal (45°) camera angles are ambiguous for auto view detection. For squats, force the
   view with `--view` or the `v` key, or stand clearly side-on / facing the camera. For
   push-ups, turn the camera instead (see above).
-- Push-up thresholds were tuned on the synthetic tests and checked on only one real side-view
-  rep: a public-domain US Navy technique video (Wikimedia Commons), where a correct rep
-  measured elbows 57° at the bottom, 158° at the top and a hip line within ±11°. Do a dry run
-  with your own camera before a live demo; all limits are in the config.
+- Push-up feedback is not perfect: on people it had never seen, the rules criticised 14 % of the
+  correct reps and missed some faults (see [Form classifier](#form-classifier-phase-4)). The limit
+  for "arms not straight at the top" is still set by hand. Do a dry run with your own camera
+  before a live demo; all limits are in the config.
+- Counting starts only after the athlete has held the top position still for about half a second.
 - Heel lift is inferred from the ankle keypoint (COCO has no heel/toe points), so the feet must
   be fully in frame and the camera must not move.
 
@@ -221,7 +227,7 @@ Only public datasets are used. Download each one yourself into `data/raw/<folder
 | Dataset | Used for | Download | Put it in `data/raw/…` |
 |---|---|---|---|
 | Zenodo 18859797 "Non-standard Squat Posture Detection" (CC BY 4.0) | form classifier: `correct`, `insufficient_depth`, `excessive_forward_lean` | [zenodo.org/records/18859797](https://zenodo.org/records/18859797): `02_Err_GoodMorning.zip` alone contains all three classes | `zenodo_squat_skeleton/` (zips can stay zipped) |
-| Mendeley 10.17632/kgbb3yn47p.3 "Multi-View Raw Video Dataset of Seven Fitness Exercises" (CC BY 4.0) | form classifier: `correct` vs `incorrect` (good/bad per video) | [data.mendeley.com/datasets/kgbb3yn47p/3](https://data.mendeley.com/datasets/kgbb3yn47p/3): download **one** of the three zips (3.1 GB each, same videos) in a browser | `mendeley_fitness_videos/` (extracted) |
+| Mendeley 10.17632/kgbb3yn47p.3 "Multi-View Raw Video Dataset of Seven Fitness Exercises" (CC BY 4.0) | form classifier: push-ups with our own labels (see [Push-up labels](#push-up-labels-phase-4)); squats `correct` vs `incorrect` (good/bad per video) | [data.mendeley.com/datasets/kgbb3yn47p/3](https://data.mendeley.com/datasets/kgbb3yn47p/3): download **one** of the three zips (3.1 GB each, same videos) in a browser | `mendeley_fitness_videos/` (extracted) |
 | Zenodo 17558630 "Squat Dataset" (Binus, CC BY 4.0) | single-frame classifier: `correct`, `excessive_forward_lean` (Bad Back), `heel_lift` (Bad Heel) | [zenodo.org/records/17558630](https://zenodo.org/records/17558630): `Dataset.zip` (824 MB) | `binus_squat/` (extracted) |
 | Penn Action | pose fine-tuning + gym test set (squat and push-up videos) | [Penn Action project page](http://dreamdragon.github.io/PennAction/): `Penn_Action.tar.gz` (3.2 GB) | `penn_action/` (extracted: `Penn_Action/frames`, `Penn_Action/labels`) |
 | COCO 2017 val keypoints | checks that fine-tuning did not break general pose detection | see [Pose fine-tuning](#pose-fine-tuning-phase-3) | `coco_pose/coco-pose/` |
@@ -268,6 +274,79 @@ people). Binus has no subject ids, so its own train/test split is kept.
   `zenodo_skeleton.aspect_ratio` (default 16:9) only affects angles, not `hip_rel`.
 - "Shallow" reps bottom out right at the depth rule's threshold, so the rule baseline will
   miss many of them. Phase 4 measures this.
+
+## Push-up labels (Phase 4)
+
+The Mendeley videos are only labelled "good" or "bad" per video, and those labels turned out to be
+unreliable: 9 pairs of push-up and squat files are identical copies, 5 of them labelled both good
+and bad, and "bad" does not say what is wrong. So every side-view push-up (the angle of the live
+demo) is labelled again by hand, rep by rep and by mistake.
+
+```bash
+uv run python scripts/label_reps.py --person a                  # opens the page in the browser
+uv run python scripts/label_reps.py --person b --second-person  # a second person: the first 80 reps
+uv run python scripts/label_reps.py --report                    # label counts, agreement (kappa)
+```
+
+The page plays one rep at a time. `1` (correct) and `0` (can't tell) save at once; `2` too shallow,
+`3` hips sagging, `4` hips too high and `5` arms not straight at the top can be combined and are
+saved with `Enter`. `S` is slow motion, `Space` pauses, `,` and `.` step through the pictures, `←`
+goes back to correct an answer. Every answer is saved immediately: stop with Ctrl+C and run the
+same command again to continue.
+
+- **Unbiased:** reps are shown in random order, without the dataset's label, the file name or the
+  detected skeleton. Two people should label independently, without discussing single reps.
+- **Reps:** 471 from 45 videos of 24 people, cut from the height of the shoulders above the hands
+  (`src/formguard/data/pushup_segment.py`), including very shallow reps.
+- **Copies:** videos filed under the wrong person are listed in `configs/datasets.yaml`
+  (`mendeley.misfiled`) and skipped, so nobody ends up in both the training and the test set.
+- **Files:** `annotations/pushup_side/reps.csv` (rep number -> video and frames) and one
+  `labels_<name>.csv` per person. They hold no video. Use a letter or initials as the name, because
+  the repository is public. Do not change the rep cutting settings once labels exist: labels refer
+  to the rep numbers.
+- The page runs on `127.0.0.1` only; the videos never leave the computer.
+
+## Form classifier (Phase 4)
+
+Can a network trained on labelled push-ups judge form better than hand-written rules?
+
+```bash
+uv run python scripts/eval_form.py    # 2-3 minutes; writes reports/form_eval/
+```
+
+453 clearly labelled push-ups of 24 people (18 more were "can't tell"). **Leave-one-person-out:**
+each person is judged by models and limits learned from the other 23 only.
+
+![Mean F1 of every method](reports/form_eval/form_eval.png)
+
+| Method | Mean F1 (95 % interval) | Correct reps criticised | Whole verdict right |
+|---|---|---|---|
+| previous rules (elbow angle, limits set by hand) | 0.33 (0.15 to 0.42) | 55 % | 45 % |
+| previous rules, limits learned | 0.51 (0.33 to 0.60) | 19 % | 73 % |
+| **new rules: shoulder height, limits learned (in the demo)** | **0.55 (0.38 to 0.65)** | **14 %** | **77 %** |
+| logistic regression on 7 measurements | 0.51 (0.32 to 0.64) | 15 % | 73 % |
+| 1D-CNN on the joint paths | 0.41 (0.24 to 0.50) | 29 % | 63 % |
+| GRU on the joint paths | 0.44 (0.30 to 0.51) | 23 % | 65 % |
+
+- **The labels helped, the networks did not.** Learning the rules' limits from the labels and
+  measuring depth by shoulder height gains +0.22 mean F1 (95 % interval +0.12 to +0.33) over the
+  previous rules. Both networks score below the new rules (clearly for the CNN, within the margin
+  of error for the GRU). They fit their training people almost perfectly (AUC 0.97-0.98) but carry
+  over less well to new people: 23 people are too few to learn from raw joint paths.
+- So the demo uses the new rules, which can also explain their verdict.
+- The live counter now finds 459 of the 471 labelled reps, before 386. It used to skip very
+  shallow push-ups and those of people who do not come all the way back up.
+
+Limits of this result:
+
+- One person labelled the reps. Agreement with a second person is not measured yet
+  (`label_reps.py --person b --second-person`).
+- Faults are rare: too shallow 48 reps of 8 people, hips sagging 36 of 6, hips too high 41 of 11.
+  Hence the wide intervals. "Arms not straight" occurs for one person, so it cannot be tested.
+- The depth measure was chosen among four on the same people, and the counter settings were tuned
+  on the same videos, whose rep list was itself cut by shoulder height. Expect somewhat lower
+  numbers on new recordings.
+- Side view, 15 fps phone videos from a few gyms. Not a medical assessment.
 
 ## Pose fine-tuning (Phase 3)
 
@@ -442,13 +521,14 @@ configs/datasets.yaml      dataset paths, label maps, split settings
 configs/gym_pose.yaml      Ultralytics dataset config for pose fine-tuning
 configs/gym_pose_labels_only.yaml  the same set without pseudo-labels (ablation)
 configs/pose_finetune.yaml fine-tuning settings (full / frozen / labels_only variants, mixing)
+configs/form_classifier.yaml  form classifier: faults, training, evaluation
 configs/coco_pose_val.yaml COCO val2017 keypoints (general-pose regression check)
 src/formguard/
   config.py                typed, strict YAML config loading
   keypoints.py             COCO-17 indices, skeleton, flip indices
   pose.py                  YOLO pose loading (with fallback), inference, main-person tracking
   features.py              EMA smoothing, view detection, angles, squat features (hip_rel, ...)
-  pushup.py                push-up features (shoulder_rel, elbow angle, hip line) + checks
+  pushup.py                push-up features (shoulder height, elbow angle, hip line) + checks
   exercises.py             squat / push-up definitions used by the pipeline and the overlay
   reps.py                  calibration + rep segmentation state machine (any exercise)
   rules.py                 shared check types + squat checks (baseline for the classifier)
@@ -460,11 +540,17 @@ src/formguard/
   speech.py                text-to-speech on a background thread (macOS / Windows / Linux)
   video.py                 threaded webcam reader, video file reader
   pose_finetune.py         fine-tuning config -> Ultralytics training arguments, weight mixing
+  labelling.py             manual push-up labels: rep list, label files, agreement
+  form_features.py         what the form classifiers see: joint paths and measurements of a rep
+  form_model.py            1D-CNN, GRU and logistic regression for push-up faults
+  form_eval.py             rules vs classifiers, leave-one-person-out
+  label_server.py          local web server of the labelling page (label_page.html)
   pose_eval.py             PCK, detection rate, feature errors, confidence intervals over videos
   data/
     samples.py             common rep-sample format, resampling to 64 frames
     keypoint_maps.py       MediaPipe-33 / Penn-13 -> COCO-17
     segment.py             offline rep cutting (same state machine as live)
+    pushup_segment.py      offline push-up cutting that keeps very shallow reps (for labelling)
     video_keypoints.py     pose over a whole video, cached
     splits.py              subject-wise splits + CV folds
     yolo_pose.py           YOLO-pose label read/write
@@ -476,16 +562,20 @@ scripts/
   prepare_sequences.py     form datasets -> data/sequences/*.npz + splits.csv
   prepare_pose_data.py     Roboflow + Penn Action -> data/pose/gym_pose (YOLO pose)
   extract_frames.py        sample frames from videos for labelling
+  label_reps.py            label push-up reps by hand in the browser
+  eval_form.py             push-up rules vs trained classifiers: report in reports/form_eval/
   train_pose.py            fine-tune the pose model (one variant)
   watch_training.py        live progress of the fine-tuning runs
   eval_pose.py             pretrained vs fine-tuned: tables + chart in reports/pose_eval/
 demo/live_demo.py          OpenCV live demo
+annotations/pushup_side/   manual push-up labels (text only, committed)
 tests/                     pytest suite, synthetic squat/push-up generator, fake datasets
 models/                    downloaded weights (gitignored)
 data/                      raw datasets and derived data (gitignored)
 reports/sessions/          rep CSV logs (gitignored)
 reports/pose_eval/         pose evaluation results (committed)
+reports/form_eval/         form classifier results (committed)
 runs/                      Ultralytics training runs (gitignored)
 ```
 
-Later phases add the classifier scripts, `api/`, `web/` and `demo/gradio_app.py`.
+Later phases add `api/`, `web/` and `demo/gradio_app.py`.

@@ -1,12 +1,17 @@
 """Rep segmentation: a hysteresis state machine on a normalised depth signal.
 
 Each exercise gives every frame one *rep signal* that is high at the top of the movement and 0 at
-the target depth: ``hip_rel`` for squats, ``shoulder_rel`` for push-ups. The counter normalises it
-to the athlete's own rest pose (calibrated at the start, slowly updated between reps)::
+the target depth (``hip_rel``, squats) or low there (``shoulder_height``, push-ups). The counter
+normalises it to the athlete's own rest pose (calibrated at the start, slowly updated between
+reps)::
 
     progress = 1 - signal / rest_signal      # 0 at the top, 1 at the target depth
 
 so the same thresholds work for any body size, camera distance and view.
+
+A rep normally ends back at the top. Tired athletes often do not come all the way up, so with
+``partial_return`` < 1 a rep also ends once they have risen that share of the way and then pause
+(``settle_s``) or go down again. That turning point becomes the new top.
 
 States::
 
@@ -175,6 +180,7 @@ class RepCounter(Generic[F]):
         self._armed = False  # a new rep may start only after a clean frame at the top
         self._rep_reference: F | None = None
         self._rep_view: View | None = None
+        self._turn = (math.inf, 0)  # highest point since the bottom: (progress, buffer index)
 
     @property
     def calibrated(self) -> bool:
@@ -229,29 +235,38 @@ class RepCounter(Generic[F]):
     def _on_missing(self) -> None:
         self._missing += 1
         self.last_progress = NAN
+        self._calib.clear()
         if self.phase is Phase.CALIBRATING:
-            self._calib.clear()
-        elif self._missing > self._cfg.max_missing_frames:
+            return
+        if self._missing > self._cfg.max_missing_frames:
             # Lost for too long (mid-rep or at the top): the athlete may come back in the
             # middle of a rep, so wait for a clean frame at the top before the next rep.
             self._abort()
 
-    def _calibrate(self, f: F) -> None:
+    def _calibrate(self, f: F) -> bool:
+        """Collect frames; once the athlete has held still at a top position, use it as rest."""
         self._calib.append(f)
         self._calib = self._calib[-self._calib_cfg.frames :]
         if len(self._calib) < self._calib_cfg.frames:
-            return
+            return False
         values = np.array([c.rep_signal for c in self._calib])
         if (
-            float(np.median(values)) >= self._calib_cfg.min_signal
-            and float(np.std(values)) <= self._calib_cfg.max_signal_std
+            float(np.median(values)) < self._calib_cfg.min_signal
+            or float(np.std(values)) > self._calib_cfg.max_signal_std
         ):
-            self.rest = rest_pose(self._calib)
-            self._to_top(f)
+            return False
+        self.rest = rest_pose(self._calib)
+        self._to_top(f)
+        return True
 
     def _on_top(self, f: F, p: float) -> None:
         assert self.rest is not None
         cfg = self._cfg
+        if p < cfg.top_return:
+            self._calib.clear()
+        elif self._calib_cfg.recalibrate and self._calibrate(f):
+            return  # holding still somewhere else: the athlete or the camera has moved
+
         if p < cfg.top_return:
             self._armed = True
             self._buffer = [f]
@@ -291,7 +306,30 @@ class RepCounter(Generic[F]):
             self.phase = Phase.ASCENDING
         elif self.phase is Phase.ASCENDING and drop < cfg.bottom_hysteresis:
             self.phase = Phase.BOTTOM  # went back down (pause or bounce at the bottom)
+
+        if self.phase is not Phase.ASCENDING:
+            self._turn = (math.inf, 0)
+        elif p <= self._turn[0]:
+            self._turn = (p, len(self._buffer) - 1)
+        elif cfg.partial_return < 1.0:
+            highest, index = self._turn
+            risen = self._max_progress - highest >= cfg.partial_return * self._max_progress
+            going_down = p - highest >= cfg.ascent_hysteresis
+            resting = f.t - self._buffer[index].t >= cfg.settle_s
+            if risen and (going_down or resting):
+                return self._finish_at_turn(index)
         return None
+
+    def _finish_at_turn(self, index: int) -> Rep[F] | None:
+        """End the rep at the highest point reached, which becomes the new top."""
+        later = self._buffer[index + 1 :]
+        self._buffer = self._buffer[: index + 1]
+        top = [*self._buffer[-2:], *later[:1]]
+        rep = self._finish(self._buffer[-1])
+        self.rest = rest_pose(top)
+        for frame in later:  # already part of the next rep (too short to complete one)
+            self.update(frame)
+        return rep
 
     def _finish(self, f: F) -> Rep[F] | None:
         frames = tuple(self._buffer)
@@ -312,6 +350,7 @@ class RepCounter(Generic[F]):
         self._armed = True
         self._buffer = [f]
         self._top = [f]
+        self._calib.clear()
         self._clear_rep()
 
     def _abort(self) -> None:
@@ -327,3 +366,4 @@ class RepCounter(Generic[F]):
         self._rep_reference = None
         self._rep_view = None
         self._lead_in = ()
+        self._turn = (math.inf, 0)

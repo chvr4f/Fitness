@@ -1,0 +1,32 @@
+# Push-up form classifier (Phase 4), trained on the manual labels in annotations/pushup_side/.
+#   uv run python scripts/eval_form.py
+# Evaluated with leave-one-person-out: every person is predicted by a model that never saw them.
+
+labels: annotations/pushup_side/labels_a.csv
+faults: [insufficient_depth, hip_sag, hip_pike]   # incomplete_lockout stays a rule: the labels
+                                        # contain it for one person only, so it cannot be tested
+frames: 32                              # every rep is resampled to this many frames
+report_dir: reports/form_eval
+
+previous_rules:                         # limits of the demo's rules before Phase 4 (the baseline)
+  insufficient_depth: 100.0             # elbow angle at the bottom, degrees
+  hip_sag: 15.0                         # degrees at the hip
+  hip_pike: 20.0
+
+training:
+  steps: 300
+  batch: 64
+  learning_rate: 0.004
+  weight_decay: 0.05
+  hidden: 32
+  dropout: 0.3
+  max_pos_weight: 10.0                  # rare faults count more, up to this factor
+  noise: 0.1                            # augmentation: joint jitter (in standard deviations)...
+  max_trim: 0.15                        # ...and up to this share cut off each end of the rep,
+                                        # because the live rep boundaries are less exact
+  seeds: [0, 1, 2]                      # networks whose answers are averaged
+
+evaluation:
+  inner_folds: 4                        # person-grouped folds that choose the decision thresholds
+  bootstrap: 2000                       # resampled sets of people for the confidence intervals
+  seed: 0

@@ -55,7 +55,11 @@ def main() -> None:
     @functools.cache
     def estimator() -> PoseEstimator:
         print(f"Loading pose model {fg.pose.model} on {fg.pose.device} ...")
-        return PoseEstimator(fg.pose)
+        loaded = PoseEstimator(fg.pose)
+        if loaded.model_name != Path(fg.pose.model).stem:
+            # The keypoint cache is named after the model: never fill it with another one's.
+            raise SystemExit(f"{fg.pose.model} not found (choose another one with --model)")
+        return loaded
 
     model_name = Path(fg.pose.model).stem
     wanted = DATASETS if args.dataset == "all" else (args.dataset,)

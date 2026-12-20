@@ -2,22 +2,22 @@
 # Units: angles in degrees, times in seconds; ratios and progress are unitless.
 # Image coordinates follow OpenCV: x to the right, y DOWN.
 #
-# Each exercise has one "rep signal" that is high at the top of the movement and 0 at the
-# target depth. Both use the same height ratio, on the leg (squat) or on the arm (push-up):
+# Each exercise has one "rep signal" that is high at the top of the movement and falls on the way
+# down:
 #   squat    hip_rel      = (knee_y - hip_y) / (ankle_y - knee_y)
 #            ~1 standing, 0 with the hip joint level with the knee (thigh parallel), < 0 below.
-#   push-up  shoulder_rel = (elbow_y - shoulder_y) / (wrist_y - elbow_y)
-#            ~1.2 arms straight, near 0 at the bottom (shoulder close to elbow height).
-#            Used for rep counting only: real forearms tilt, so push-up depth is judged
-#            from the elbow angle instead.
-# progress = 1 - signal / rest_signal: 0 at the top, 1 at the target depth, so the same rep
+#   push-up  shoulder_height = (wrist_y - shoulder_y) / body length (shoulder to ankle)
+#            ~0.4 with straight arms, ~0.15 at the bottom of a deep push-up.
+# progress = 1 - signal / rest_signal: 0 at the top; 1 at the target depth of a squat; for a
+# push-up the share of their height that the shoulders have dropped (~0.6 when deep). So the rep
 # thresholds work for any body size and camera distance.
 
 exercise: squat                         # default exercise of the demo: squat | pushup
 
 pose:
-  model: models/yolo26n-pose.pt         # downloaded automatically on first run
-  fallback_model: models/yolo11n-pose.pt
+  model: models/formguard-pose-mixed.pt # our fine-tuned model (README "Pose fine-tuning"); the
+                                        # learned push-up limits below were set with it
+  fallback_model: models/yolo26n-pose.pt  # used if that file is missing; downloaded automatically
   imgsz: 640                            # inference size (multiple of 32); 480 is faster
   device: cpu                           # cpu | mps | cuda:0
   det_conf: 0.4                         # minimum person-box confidence
@@ -43,6 +43,8 @@ squat:
     max_signal_std: 0.05                # ...and vary less than this over the window
     baseline_update_alpha: 0.05         # slow update of the standing reference between reps...
     baseline_update_max_progress: 0.07  # ...only from frames this close to fully upright
+    recalibrate: false                  # true: holding still at another height between reps sets a
+                                        # new top (the athlete or the camera has moved)
   reps:
     enter_descent: 0.25                 # progress above this starts a rep
     top_return: 0.15                    # progress below this ends a rep (back to standing)
@@ -52,6 +54,8 @@ squat:
     min_duration_s: 0.6
     max_duration_s: 12.0
     max_missing_frames: 15              # lost this long: drop the rep / wait for standing again
+    partial_return: 1.0                 # 1 = a rep ends only when fully back up
+    settle_s: 0.5
   rules:
     depth:                              # -> insufficient_depth
       views: [side, front]
@@ -83,34 +87,39 @@ squat:
 
 # Push-ups are analysed in side view only (camera at floor level, about 2 m to the side):
 # the hip line and elbow angle cannot be judged head-on.
+# The limits marked "learned" give the best F1 on our hand-labelled push-ups
+# (scripts/eval_form.py, reports/form_eval/).
 pushup:
   min_trunk_lean_deg: 50.0              # trunk at least this far from vertical = push-up position
   calibration:
     frames: 15                          # stable frames at the top (arms straight) before counting
-    min_signal: 0.6                     # shoulder_rel must be at least this at the top
-    max_signal_std: 0.05
+    min_signal: 0.2                     # shoulder_height must be at least this at the top
+    max_signal_std: 0.015
     baseline_update_alpha: 0.05
-    baseline_update_max_progress: 0.07
+    baseline_update_max_progress: 0.05
+    recalibrate: true
   reps:
-    enter_descent: 0.25
-    top_return: 0.15
-    min_depth_progress: 0.35
-    bottom_hysteresis: 0.03
-    ascent_hysteresis: 0.15
+    enter_descent: 0.12
+    top_return: 0.08
+    min_depth_progress: 0.16            # very shallow push-ups count as reps ("go lower")
+    bottom_hysteresis: 0.02
+    ascent_hysteresis: 0.06
     min_duration_s: 0.5
     max_duration_s: 10.0
     max_missing_frames: 15
+    partial_return: 0.5                 # risen by this share of the drop, then going down again...
+    settle_s: 0.5                       # ...or resting this long also ends the rep
   rules:
     depth:                              # -> insufficient_depth
-      max_elbow_deg: 100.0              # elbows must bend to about 90 degrees (some tolerance)
-      span_deg: 30.0
+      max_shoulder_height: 0.267        # the shoulders must get this low. Learned, see below
+      span: 0.1
       min_duration_s: 0.1
     hip_sag:                            # -> hip_sag (hips below the shoulder-ankle line)
-      max_deg: 15.0                     # bend at the hip away from a straight body line
+      max_deg: 9.2                      # bend at the hip away from a straight body line. Learned
       span_deg: 15.0
       min_duration_s: 0.2
     hip_pike:                           # -> hip_pike (hips above the shoulder-ankle line)
-      max_deg: 20.0
+      max_deg: 13.4                     # learned
       span_deg: 20.0
       min_duration_s: 0.2
     lockout:                            # -> incomplete_lockout
